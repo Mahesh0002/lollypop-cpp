@@ -564,7 +564,7 @@ button {
 .fullscreen-lyrics-frame {
     border: none;
     border-radius: 16px;
-    background-color: rgba(255, 255, 255, 0.04);
+    background-color: var(--fs-hover);
     color: var(--fs-text);
 }
 
@@ -594,7 +594,7 @@ button {
 .fullscreen-queue-frame {
     border: none;
     border-radius: 16px;
-    background-color: rgba(255, 255, 255, 0.04);
+    background-color: var(--fs-hover);
     color: var(--fs-text);
 }
 

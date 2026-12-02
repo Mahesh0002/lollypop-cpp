@@ -374,15 +374,33 @@ void ProgressWave::on_value_changed(GtkRange* range, gpointer user_data) {
         kSeekCommitDelayMs, on_commit_timeout, self);
 }
 
-gboolean ProgressWave::on_pressed(GtkGestureClick*, int, double, double,
+gboolean ProgressWave::on_pressed(GtkGestureClick*, int, double x, double,
                                    gpointer user_data) {
     auto* self = static_cast<ProgressWave*>(user_data);
-    if (!self) return FALSE;
+    if (!self || !self->scale_ || self->duration_ <= 0.0) return FALSE;
 
     self->seeking_ = true;
     if (self->seek_commit_source_ != 0) {
         g_source_remove(self->seek_commit_source_);
         self->seek_commit_source_ = 0;
+    }
+
+    // Convert the click position on the input scale to the visible track's
+    // fraction. The Cairo track is inset by kEdgePadding on both sides.
+    const double width = gtk_widget_get_width(self->scale_);
+    const double track_width = width - 2.0 * kEdgePadding;
+    if (track_width > 0.0) {
+        const double fraction = std::clamp(
+            (x - kEdgePadding) / track_width, 0.0, 1.0);
+
+        // Update state directly since on_value_changed will early-return
+        // due to seeking_=true.
+        self->pending_fraction_ = fraction;
+        self->progress_ = fraction;
+        if (self->wave_area_) {
+            gtk_widget_queue_draw(self->wave_area_);
+        }
+        gtk_range_set_value(GTK_RANGE(self->scale_), fraction);
     }
     return FALSE;
 }

@@ -751,9 +751,13 @@ std::string ArtistInfoProvider::base_url_ =
     "https://en.wikipedia.org/api/rest_v1/page/summary";
 
 namespace {
+constexpr std::size_t kMaxArtistInfoCacheEntries = 256;
+
 std::mutex artist_info_cache_mutex_;
 std::map<std::string, std::optional<ArtistInfoProvider::BiographyResult>>
     artist_info_cache_;
+// Insertion order for bounded FIFO eviction.
+std::vector<std::string> artist_info_cache_order_;
 } // namespace
 
 void ArtistInfoProvider::set_user_agent(const std::string& ua) {
@@ -764,6 +768,7 @@ void ArtistInfoProvider::set_base_url(const std::string& url) {
     std::lock_guard<std::mutex> lock(artist_info_cache_mutex_);
     base_url_ = url;
     artist_info_cache_.clear();
+    artist_info_cache_order_.clear();
 }
 
 std::optional<ArtistInfoProvider::BiographyResult>
@@ -814,6 +819,14 @@ ArtistInfoProvider::fetch_biography(const std::string& artist_name) {
 
     {
         std::lock_guard<std::mutex> lock(artist_info_cache_mutex_);
+        if (artist_info_cache_.size() >= kMaxArtistInfoCacheEntries &&
+            artist_info_cache_.count(artist_name) == 0) {
+            artist_info_cache_.erase(artist_info_cache_order_.front());
+            artist_info_cache_order_.erase(artist_info_cache_order_.begin());
+        }
+        if (artist_info_cache_.count(artist_name) == 0) {
+            artist_info_cache_order_.push_back(artist_name);
+        }
         artist_info_cache_[artist_name] = result;
     }
     return result;

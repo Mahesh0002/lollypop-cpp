@@ -265,13 +265,8 @@ void HomePage::refresh_album_section(AlbumSectionData* data) {
         auto tile = std::make_unique<AppleAlbumTile>(albums[i], 300);
         tile->set_play_callback(data->play_cb);
         tile->set_click_callback(data->click_cb);
-        tile->set_play_toggle_callback([this](const Album&) {
-            if (!main_window_) return;
-            if (auto* player = dynamic_cast<IPlayerService*>(
-                    main_window_->get_backend())) {
-                player->toggle_play_pause();
-            }
-        });
+        tile->set_play_toggle_callback(
+            [this](const Album& a) { on_album_play_toggled(a); });
 
         GtkWidget* w = tile->get_widget();
         safe_flow_box_append(GTK_FLOW_BOX(data->grid), w);
@@ -298,6 +293,25 @@ void HomePage::on_album_played(const Album& album) {
         if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
             player->play_tracks(album.track_ids, 0);
         }
+    }
+}
+
+void HomePage::on_album_play_toggled(const Album& album) {
+    if (album.track_ids.empty() || !main_window_) return;
+    auto* player = dynamic_cast<IPlayerService*>(main_window_->get_backend());
+    if (!player) return;
+
+    const Track current = player->get_current_track();
+    const bool same_album =
+        std::find(album.track_ids.begin(), album.track_ids.end(), current.id) !=
+        album.track_ids.end();
+
+    // The scrim button belongs to this album: resume/pause the current album
+    // when it is already loaded, otherwise start it from the first track.
+    if (same_album) {
+        player->toggle_play_pause();
+    } else {
+        on_album_played(album);
     }
 }
 

@@ -9,6 +9,8 @@
 #include "queue_manager.hpp"
 
 #include <set>
+#include <string>
+#include <vector>
 
 using namespace lollypop;
 
@@ -191,6 +193,31 @@ TEST_F(QueueManagerTest, DuplicateEntries) {
     qm.set_queue({"a", "a", "b"}, 0);
     EXPECT_EQ(qm.queue().size(), 3u);
     EXPECT_TRUE(qm.validate_index(1));
+}
+
+TEST_F(QueueManagerTest, ScalesTo5000Tracks) {
+    constexpr size_t kCount = 5000;
+    std::vector<std::string> ids;
+    ids.reserve(kCount);
+    for (size_t i = 0; i < kCount; ++i) {
+        ids.push_back("track-" + std::to_string(i));
+    }
+
+    qm.set_queue(ids, 0);
+    ASSERT_EQ(qm.queue().size(), kCount);
+    EXPECT_TRUE(qm.validate_index(kCount - 1));
+    EXPECT_FALSE(qm.validate_index(kCount));
+
+    qm.enqueue("extra", false);
+    ASSERT_EQ(qm.queue().size(), kCount + 1);
+    qm.move(kCount, kCount / 2);
+    EXPECT_EQ(qm.queue()[kCount / 2], "extra");
+
+    qm.remove(kCount / 2);
+    EXPECT_EQ(qm.queue().size(), kCount);
+    const auto next = qm.next_index();
+    ASSERT_TRUE(next.has_value());
+    EXPECT_EQ(*next, 1u);
 }
 
 int main(int argc, char** argv) {

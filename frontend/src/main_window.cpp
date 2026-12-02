@@ -170,7 +170,7 @@ void MainWindow::setup_window() {
     // Add header bar to toolbar view
     adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar_view_), header_bar_);
 
-    // Main content container
+    // Main content container.
     main_box_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_hexpand(main_box_, TRUE);
     gtk_widget_set_vexpand(main_box_, TRUE);
@@ -531,6 +531,9 @@ void MainWindow::show_fullscreen_player() {
         adw_toolbar_view_set_reveal_top_bars(ADW_TOOLBAR_VIEW(toolbar_view_),
                                              FALSE);
     }
+    // The fullscreen player replaces the whole content area; keep the floating
+    // overlay from covering it.
+    if (app_) app_->hide_pip();
     fullscreen_player_->sync_from_backend();
     gtk_stack_set_visible_child_name(GTK_STACK(content_stack_), "fullscreen");
 }
@@ -575,6 +578,17 @@ gboolean MainWindow::on_window_close(GtkWindow* window, gpointer user_data) {
 
 IPlayerService* MainWindow::get_backend() const {
     return app_ ? app_->get_backend() : nullptr;
+}
+
+ILibraryService* MainWindow::get_library_service() const {
+    // The backend controller is the real library service. The legacy mock
+    // member is never populated, so returning it left queue rows with only
+    // track IDs and no metadata.
+    IPlayerService* backend = app_ ? app_->get_backend() : nullptr;
+    if (auto* service = dynamic_cast<ILibraryService*>(backend)) {
+        return service;
+    }
+    return library_service_.get();
 }
 
 ThemeManager* MainWindow::get_theme_manager() const {

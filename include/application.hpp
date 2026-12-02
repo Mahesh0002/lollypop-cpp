@@ -54,6 +54,7 @@ public:
     // Show/hide the Picture-in-Picture window
     void show_pip();
     void hide_pip();
+    bool is_pip_visible() const;
 
 protected:
     Application(const std::string& application_id);

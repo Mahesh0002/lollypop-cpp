@@ -5,6 +5,7 @@
 #include "library_manager.hpp"
 
 #include "manager.hpp"
+#include "timing.hpp"
 
 #include <chrono>
 #include <iostream>
@@ -148,7 +149,16 @@ bool LibraryManager::reconcile(const std::string& path) {
 }
 
 void LibraryManager::cancel() {
-    cancel_requested_ = true;
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        cancel_requested_ = true;
+        // Drop pending jobs as well: the worker skips them, but leaving them
+        // queued would make the next scan process stale jobs and could hit
+        // max_pending_jobs_.
+        while (!queue_.empty()) queue_.pop();
+        pending_paths_.clear();
+    }
+    queue_cv_.notify_all();
     // Scanner cancellation is handled by the owner (BackendController)
     // to avoid raw-pointer lifetime issues.
 }
@@ -190,6 +200,8 @@ void LibraryManager::process_job(const ScanJob& job) {
 
     bool cancelled = false;
 
+    timing::mark("scan_worker_start");
+
     // Batch all track writes for this job into a single storage transaction.
     if (storage_) {
         storage_->begin_transaction();
@@ -219,6 +231,8 @@ void LibraryManager::process_job(const ScanJob& job) {
         }
     }
 
+    timing::mark("scan_traversal_done");
+
     if (storage_) {
         if (cancelled) {
             storage_->rollback_transaction();
@@ -226,6 +240,8 @@ void LibraryManager::process_job(const ScanJob& job) {
             storage_->commit_transaction();
         }
     }
+
+    timing::mark("scan_commit_done");
 
     scanner_->reset_cancellation();
 

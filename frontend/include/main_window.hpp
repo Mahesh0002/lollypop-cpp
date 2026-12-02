@@ -51,6 +51,9 @@ public:
     // Backend accessor (returns the IPlayerService interface; shell owns playback)
     IPlayerService* get_backend() const;
 
+    // Library accessor used by panels that reuse the queue rows.
+    ILibraryService* get_library_service() const;
+
     // Theme accessor
     ThemeManager* get_theme_manager() const;
 

@@ -466,7 +466,6 @@ struct LibraryScanner::Impl {
         }
 
         std::lock_guard<std::mutex> lock(cache_mutex_);
-        scan_cache_.clear();
         for (uint32_t i = 0; i < count; ++i) {
             std::string path;
             FileMeta meta;
@@ -475,22 +474,28 @@ struct LibraryScanner::Impl {
                 !read_value<std::time_t>(in, meta.mtime) ||
                 !read_value<std::uintmax_t>(in, meta.size) ||
                 !read_value<uint64_t>(in, meta.metadata_hash)) {
-                scan_cache_.clear();
-                return;
+                // Keep the entries parsed so far; a truncated/corrupt tail
+                // must not destroy all valid cached metadata.
+                std::cerr << "LibraryScanner: cache truncated at entry " << i
+                          << std::endl;
+                break;
             }
             if (version >= 3 &&
                 !read_value<uint64_t>(in, meta.artwork_hash)) {
-                scan_cache_.clear();
-                return;
+                std::cerr << "LibraryScanner: cache truncated at entry " << i
+                          << std::endl;
+                break;
             }
             if (!read_value<uint8_t>(in, has_track)) {
-                scan_cache_.clear();
-                return;
+                std::cerr << "LibraryScanner: cache truncated at entry " << i
+                          << std::endl;
+                break;
             }
             meta.has_track = has_track != 0;
             if (meta.has_track && !read_track(in, meta.track)) {
-                scan_cache_.clear();
-                return;
+                std::cerr << "LibraryScanner: cache truncated at entry " << i
+                          << std::endl;
+                break;
             }
             scan_cache_[std::move(path)] = std::move(meta);
         }

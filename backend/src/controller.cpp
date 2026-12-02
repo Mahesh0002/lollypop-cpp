@@ -5,6 +5,7 @@
 #include "controller.hpp"
 #include "manager.hpp"
 #include "event_bus.hpp"
+#include "timing.hpp"
 #include "external_providers.hpp"
 #include <json.hpp>
 
@@ -406,7 +407,17 @@ gboolean BackendController::deferred_init_idle(gpointer data) {
     if (!context || !context->self || !context->alive || !*context->alive) {
         return G_SOURCE_REMOVE;
     }
-    context->self->initialize_deferred_services();
+    // Never let an exception escape into GLib's C main loop: that would skip
+    // the destroy notify and leak the idle context.
+    try {
+        context->self->initialize_deferred_services();
+    } catch (const std::exception& e) {
+        std::cerr << "BackendController: deferred initialization failed: "
+                  << e.what() << std::endl;
+    } catch (...) {
+        std::cerr << "BackendController: deferred initialization failed"
+                  << std::endl;
+    }
     return G_SOURCE_REMOVE;
 }
 
@@ -851,6 +862,8 @@ bool BackendController::scan_default_music_library() {
 bool BackendController::start_scan_library(const std::string& path) {
     if (!library_manager_ || !storage_ || path.empty()) return false;
 
+    timing::mark("scan_requested");
+
     {
         std::lock_guard<std::mutex> lock(scan_mutex_);
         scan_progress_ = ScanProgress{};
@@ -869,6 +882,7 @@ bool BackendController::start_scan_library(const std::string& path) {
         if (scan_dispatcher_) scan_dispatcher_->emit();
     });
     library_manager_->set_scan_finished_callback([this](bool success, bool cancelled) {
+        timing::mark("scan_finished_callback_start");
         {
             std::lock_guard<std::mutex> lock(scan_mutex_);
             pending_scan_result_ = ScanResult{success, cancelled};
@@ -889,6 +903,7 @@ bool BackendController::start_scan_library(const std::string& path) {
             // New artists may have arrived with no artwork path; backfill from
             // local folder/album art without making the scan wait on network.
             fetch_missing_artist_artwork();
+            timing::mark("postscan_scheduled");
         }
         if (scan_dispatcher_) scan_dispatcher_->emit();
     });
@@ -1234,10 +1249,10 @@ void BackendController::request_artist_info(
                 callback,
                 alive};
 
-            g_idle_add(
+            g_idle_add_full(
+                G_PRIORITY_DEFAULT_IDLE,
                 [](gpointer data) -> gboolean {
-                    std::unique_ptr<Dispatch> dispatch(
-                        static_cast<Dispatch*>(data));
+                    auto* dispatch = static_cast<Dispatch*>(data);
                     if (dispatch->alive && dispatch->alive->load() &&
                         dispatch->callback) {
                         try {
@@ -1257,7 +1272,10 @@ void BackendController::request_artist_info(
                     }
                     return G_SOURCE_REMOVE;
                 },
-                payload);
+                payload,
+                [](gpointer data) {
+                    delete static_cast<Dispatch*>(data);
+                });
         });
 }
 

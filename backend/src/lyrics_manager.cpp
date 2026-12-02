@@ -53,54 +53,55 @@ std::optional<double> parse_lrc_timestamp(const std::string& ts) {
 }
 
 // Extract timestamps and text from one LRC line.
-// A line may contain multiple timestamps: [mm:ss.xx][mm:ss.xx]text
+// A line may contain multiple timestamps:
+//   [mm:ss.xx][mm:ss.xx]text   -> both timestamps share the same text
+//   [mm:ss.xx]first[mm:ss.xx]second -> each timestamp owns the text after it
 std::vector<std::pair<double, std::string>> parse_lrc_line(
     const std::string& raw_line) {
-    std::vector<std::pair<double, std::string>> result;
+    std::vector<double> timestamps;
+    std::vector<std::string> texts;
 
     std::size_t pos = 0;
-    while (pos < raw_line.size()) {
-        if (raw_line[pos] != '[') break;
-        std::size_t end = raw_line.find(']', pos + 1);
+    while (pos < raw_line.size() && raw_line[pos] == '[') {
+        const std::size_t end = raw_line.find(']', pos + 1);
         if (end == std::string::npos) break;
 
-        std::string ts = raw_line.substr(pos + 1, end - pos - 1);
-        auto opt_seconds = parse_lrc_timestamp(ts);
-        if (opt_seconds) {
-            // Remember where the text after this timestamp begins.
-            // We'll collect text after the last timestamp.
-            pos = end + 1;
+        const std::string ts = raw_line.substr(pos + 1, end - pos - 1);
+        const auto opt_seconds = parse_lrc_timestamp(ts);
+        if (!opt_seconds) break;
+
+        // Text belonging to this timestamp ends at the next '['.
+        const std::size_t next = raw_line.find('[', end + 1);
+        std::string text = raw_line.substr(
+            end + 1, next == std::string::npos ? std::string::npos
+                                               : next - end - 1);
+        const std::size_t first = text.find_first_not_of(" \t");
+        text = first == std::string::npos ? std::string()
+                                          : text.substr(first);
+
+        timestamps.push_back(*opt_seconds);
+        texts.push_back(std::move(text));
+        pos = next;
+    }
+
+    // Reinforced lyrics put several timestamps before one shared text. Carry
+    // the next non-empty text backwards so all of them receive it.
+    std::string carried;
+    for (std::size_t i = texts.size(); i > 0; --i) {
+        if (!texts[i - 1].empty()) {
+            carried = texts[i - 1];
         } else {
-            break;
+            texts[i - 1] = carried;
         }
     }
 
-    // The text is everything after the last timestamp.
-    std::string text = raw_line.substr(pos);
-    // Trim leading whitespace.
-    std::size_t first = text.find_first_not_of(" \t");
-    if (first != std::string::npos) {
-        text = text.substr(first);
-    } else {
-        text.clear();
-    }
-
-    // Re-parse to associate each timestamp with the text.
-    pos = 0;
-    while (pos < raw_line.size()) {
-        if (raw_line[pos] != '[') break;
-        std::size_t end = raw_line.find(']', pos + 1);
-        if (end == std::string::npos) break;
-        std::string ts = raw_line.substr(pos + 1, end - pos - 1);
-        auto opt_seconds = parse_lrc_timestamp(ts);
-        if (opt_seconds) {
-            result.emplace_back(*opt_seconds, text);
-            pos = end + 1;
-        } else {
-            break;
+    std::vector<std::pair<double, std::string>> result;
+    result.reserve(timestamps.size());
+    for (std::size_t i = 0; i < timestamps.size(); ++i) {
+        if (!texts[i].empty()) {
+            result.emplace_back(timestamps[i], texts[i]);
         }
     }
-
     return result;
 }
 
@@ -218,6 +219,12 @@ void LyricsManager::shutdown() {
     running_ = false;
     queue_cv_.notify_all();
     if (worker_thread_.joinable()) worker_thread_.join();
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        while (!queue_.empty()) queue_.pop();
+        in_flight_tracks_.clear();
+        pending_callbacks_.clear();
+    }
 }
 
 void LyricsManager::set_fetch_fn(FetchFn fn) {
@@ -306,10 +313,42 @@ bool LyricsManager::request_lyrics(const std::string& track_id,
                                     const std::string& file_path,
                                     const std::string& embedded_lyrics,
                                     LyricsReadyCallback cb) {
-    // Check cache/storage first.
+    // Mark the track as being resolved before checking the cache. Concurrent
+    // requests for the same track share one callback list and are answered
+    // once, either synchronously from cache or by the worker.
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        if (in_flight_tracks_.count(track_id) != 0) {
+            if (cb) pending_callbacks_[track_id].push_back(std::move(cb));
+            return true;
+        }
+        in_flight_tracks_.insert(track_id);
+        if (cb) pending_callbacks_[track_id].push_back(std::move(cb));
+    }
+
     std::optional<Lyrics> cached = get_lyrics(track_id);
     if (cached) {
-        if (cb) cb(track_id, *cached);
+        std::vector<LyricsReadyCallback> callbacks;
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            auto it = pending_callbacks_.find(track_id);
+            if (it != pending_callbacks_.end()) {
+                callbacks = std::move(it->second);
+                pending_callbacks_.erase(it);
+            }
+            in_flight_tracks_.erase(track_id);
+        }
+        for (auto& ready : callbacks) {
+            try {
+                ready(track_id, *cached);
+            } catch (const std::exception& e) {
+                std::cerr << "LyricsManager: callback threw: " << e.what()
+                          << std::endl;
+            } catch (...) {
+                std::cerr << "LyricsManager: callback threw unknown exception"
+                          << std::endl;
+            }
+        }
         return true;
     }
 
@@ -319,7 +358,6 @@ bool LyricsManager::request_lyrics(const std::string& track_id,
     req.title = title;
     req.file_path = file_path;
     req.embedded_lyrics = embedded_lyrics;
-    req.callback = std::move(cb);
 
     {
         std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -404,17 +442,47 @@ void LyricsManager::worker_loop() {
                        lyrics.source);
         }
 
-        if (req.callback) {
-            try {
-                req.callback(req.track_id, lyrics);
-            } catch (const std::exception& e) {
-                std::cerr << "LyricsManager: callback threw: " << e.what()
-                          << std::endl;
-            } catch (...) {
-                std::cerr << "LyricsManager: callback threw unknown exception"
-                          << std::endl;
+        const auto fire_callbacks =
+            [&lyrics, &req](const std::vector<LyricsReadyCallback>& cbs) {
+                for (const auto& ready : cbs) {
+                    try {
+                        ready(req.track_id, lyrics);
+                    } catch (const std::exception& e) {
+                        std::cerr << "LyricsManager: callback threw: "
+                                  << e.what() << std::endl;
+                    } catch (...) {
+                        std::cerr << "LyricsManager: callback threw unknown "
+                                     "exception"
+                                  << std::endl;
+                    }
+                }
+            };
+
+        std::vector<LyricsReadyCallback> callbacks;
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            auto it = pending_callbacks_.find(req.track_id);
+            if (it != pending_callbacks_.end()) {
+                callbacks = std::move(it->second);
+                pending_callbacks_.erase(it);
             }
         }
+        fire_callbacks(callbacks);
+
+        // Requests that arrived while callbacks were running are picked up
+        // here; only then is the track released so a cache hit cannot fire
+        // the same result a second time.
+        std::vector<LyricsReadyCallback> late_callbacks;
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            auto it = pending_callbacks_.find(req.track_id);
+            if (it != pending_callbacks_.end()) {
+                late_callbacks = std::move(it->second);
+                pending_callbacks_.erase(it);
+            }
+            in_flight_tracks_.erase(req.track_id);
+        }
+        fire_callbacks(late_callbacks);
     }
 }
 

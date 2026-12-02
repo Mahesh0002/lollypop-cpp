@@ -139,3 +139,10 @@ add_test(NAME theme_contrast_tests
 
 add_test(NAME rtl_smoke_tests
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/rtl_smoke_check.sh)
+
+add_test(NAME pip_contract_tests
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/check_pip_contract.sh)
+
+add_test(NAME production_metrics_tests
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/check_production_metrics.py
+            --results /tmp/opencode/lollypop-bench/results.json)

@@ -1452,7 +1452,7 @@ listboxrow:selected {
     font-weight: var(--font-weight-medium);
     padding: 6px 12px;
     min-width: 0;
-    transition: color var(--motion-base) var(--ease-out);
+    transition: color var(--motion-fast) var(--ease-out);
 }
 
 .lyrics-row.future {
@@ -1485,7 +1485,7 @@ listboxrow:selected {
     background-color: transparent;
     color: inherit;
     min-width: 0;
-    transition: color var(--motion-base) var(--ease-out);
+    transition: color var(--motion-fast) var(--ease-out);
 }
 
 .lyrics-message {
@@ -1611,14 +1611,12 @@ listboxrow:selected {
     padding: 0;
 }
 
-.bottom-playback-volume-scale,
-.pip-volume-scale {
+.bottom-playback-volume-scale {
     min-width: 24px;
     min-height: 100px;
 }
 
-.bottom-playback-volume-scale slider,
-.pip-volume-scale slider {
+.bottom-playback-volume-scale slider {
     min-width: 14px;
     min-height: 14px;
     border-radius: 3px;
@@ -1627,20 +1625,17 @@ listboxrow:selected {
     box-shadow: 0 2px 8px var(--shadow-subtle);
 }
 
-.bottom-playback-volume-scale slider:hover,
-.pip-volume-scale slider:hover {
+.bottom-playback-volume-scale slider:hover {
     background-color: var(--text-primary);
 }
 
-.bottom-playback-volume-scale trough,
-.pip-volume-scale trough {
+.bottom-playback-volume-scale trough {
     min-width: 4px;
     border-radius: 2px;
     background-color: var(--bg-tertiary);
 }
 
-.bottom-playback-volume-scale highlight,
-.pip-volume-scale highlight {
+.bottom-playback-volume-scale highlight {
     background-color: var(--accent-color);
     border-radius: 2px;
 }
@@ -1693,187 +1688,240 @@ scrollbar button {
 }
 
 /* ============================================================================
- * 12. Picture-in-Picture Window (Liquid Glass)
+ * 12. Picture-in-Picture Window (500x500 floating player)
  * ============================================================================ */
 
 .pip-window {
-    background-color: var(--glass-regular-bg);
-    border: 1px solid var(--glass-regular-border);
-    border-radius: 16px;
-    box-shadow: 0 24px 64px var(--shadow-40);
+    /* The mini-player reuses the fullscreen token scope so light/dark/accent
+     * settings stay identical across every playback surface. */
+    --fs-bg: var(--glass-regular-bg);
+    --fs-text: var(--text-primary);
+    --fs-secondary: var(--text-secondary);
+    --fs-line: var(--glass-regular-border);
+    --fs-hover: var(--bg-hover);
+    --fs-active: var(--bg-active);
+
+    background-color: var(--fs-bg);
+    /* GTK CSS has no border-box mode: use an inset line so the 2px border does
+     * not consume content width from the five 100px transport buttons. */
+    border: none;
+    border-radius: 12px;
+    box-shadow: inset 0 0 0 2px var(--fs-line), 0 24px 64px var(--shadow-40);
+    color: var(--fs-text);
+    min-width: 500px;
+    min-height: 500px;
 }
-.pip-window:focus-within {
-    border-color: var(--accent-color);
-    box-shadow: 0 24px 64px var(--shadow-40), 0 0 0 2px var(--accent-color);
+.pip-content {
+    background-color: transparent;
 }
 
-.pip-header {
-    margin-bottom: 4px;
+/* Top-right fullscreen + close controls: 16px icons, no gap, tight margins. */
+.pip-top-controls {
+    background-color: transparent;
 }
-
-.pip-artwork {
-    border-radius: 8px;
-    box-shadow: 0 4px 16px var(--shadow-strong);
-}
-
-.pip-info-box {
-    min-width: 0;
-}
-
-.pip-title {
-    color: var(--text-primary);
-    font-size: var(--font-ui-small);
-    font-weight: 600;
-}
-
-.pip-subtitle {
-    color: var(--text-secondary);
-    font-size: var(--font-caption1);
-    font-weight: 400;
-}
-
-.pip-menu-button,
-.pip-close-button {
-    min-width: 32px;
-    min-height: 32px;
+.pip-top-button,
+.pip-window .fullscreen-close-button {
+    min-width: 16px;
+    min-height: 16px;
+    padding: 0;
+    border: none;
     border-radius: var(--radius-sm);
-    padding: 4px;
-    color: var(--text-primary);
+    background-color: transparent;
+    color: var(--fs-text);
 }
-.pip-menu-button:hover {
-    background-color: var(--bg-hover);
+.pip-top-button:hover,
+.pip-window .fullscreen-close-button:hover {
+    background-color: var(--fs-hover);
 }
-.pip-close-button {
-    color: var(--text-tertiary);
+.pip-top-button:active,
+.pip-window .fullscreen-close-button:active {
+    background-color: var(--fs-active);
 }
-.pip-close-button:hover {
+.pip-window .fullscreen-close-button:hover {
     background-color: var(--destructive-bg);
     color: var(--error);
 }
 
-/* Transport */
-.pip-transport {
-    margin: 4px 0;
+/* 480px square artwork, rounded and centered. */
+.pip-artwork-box {
+    background-color: transparent;
 }
-.pip-control-button {
-    min-width: 40px;
-    min-height: 40px;
-    border-radius: var(--radius-sm);
-    padding: 8px;
-    color: var(--text-primary);
+.pip-artwork {
+    border-radius: 16px;
+    box-shadow: 0 6px 24px var(--shadow-strong);
+    min-width: 0;
+    min-height: 0;
 }
-.pip-control-button:hover {
-    background-color: var(--bg-hover);
+
+/* Centered metadata: title / album / artist. */
+.pip-metadata {
+    background-color: transparent;
+    min-width: 0;
 }
-.pip-play-pause {
+.pip-title {
+    color: var(--fs-text);
+    font-size: var(--font-subhead);
+    font-weight: var(--font-weight-semibold);
+    line-height: 1.15;
+}
+.pip-album {
+    color: var(--fs-secondary);
+    font-size: var(--font-caption1);
+    font-weight: var(--font-weight-light);
+    line-height: 1.1;
+}
+.pip-artist {
+    color: var(--fs-text);
+    font-size: var(--font-caption1);
+    font-weight: var(--font-weight-regular);
+    line-height: 1.1;
+}
+
+/* One replaceable lyrics/queue section. The host swaps its single child, so
+ * compact lyrics and the compact queue share the same fixed 120px surface and
+ * the same 50px inset on each side. */
+.pip-section-host {
+    --pip-section-inline-gap: 50px;
+    background-color: transparent;
+    min-height: 120px;
+}
+.pip-window .synced-lyrics-view.compact {
+    min-height: 72px;
+    background-color: transparent;
+}
+.pip-window .synced-lyrics-view.compact .lyrics-list {
+    padding: 0;
+}
+/* 72px viewport + 24px above + 24px below = the shared 120px section. */
+.pip-window .synced-lyrics-view.compact .lyrics-scroller {
+    margin-top: 24px;
+    margin-bottom: 24px;
+}
+.pip-window .synced-lyrics-view.compact .lyrics-row {
+    font-size: var(--font-caption1);
+    font-weight: var(--font-weight-medium);
+    padding: 1px var(--pip-section-inline-gap);
+    min-height: 24px;
+    line-height: 1.1;
+}
+.pip-window .synced-lyrics-view.compact .lyrics-row.active .lyrics-line {
+    font-size: var(--font-caption1);
+    font-weight: var(--font-weight-bold);
+}
+.pip-window .synced-lyrics-view.compact .lyrics-message {
+    font-size: var(--font-caption1);
+    line-height: 1.2;
+    padding: 0 var(--pip-section-inline-gap);
+}
+
+/* Dedicated compact queue component. Two 60px rows fill the 120px host. */
+.pip-queue-section {
+    background-color: transparent;
+    min-width: 0;
+    min-height: 120px;
+}
+.pip-queue-list {
+    background-color: transparent;
+    border: none;
+    padding: 0;
+}
+.pip-queue-row {
+    min-height: 60px;
+    padding: 0 var(--pip-section-inline-gap);
+    background-color: transparent;
+    font-size: var(--font-caption1);
+}
+.pip-queue-row:not(:last-child) {
+    background-image: linear-gradient(to right,
+                                      var(--border-subtle),
+                                      var(--border-subtle));
+    background-repeat: no-repeat;
+    background-position: center bottom;
+    background-size: 90% 1px;
+}
+.pip-queue-row-content {
+    min-width: 0;
+}
+.pip-queue-artwork {
     min-width: 48px;
     min-height: 48px;
+}
+.pip-queue-artwork .artwork-view-image,
+.pip-queue-artwork .artwork-view-fallback {
+    border-radius: 8px;
+    box-shadow: none;
+}
+.pip-window .pip-queue-row .track-row-title {
+    font-size: var(--font-body);
+}
+.pip-window .pip-queue-row .track-row-artist {
+    font-size: var(--font-subhead);
+}
+.pip-queue-empty {
+    min-height: 120px;
+    padding: 0 var(--pip-section-inline-gap);
+    color: var(--text-secondary);
+    font-size: var(--font-caption1);
+}
+
+/* Progress and equal-height transport controls. */
+.pip-progress-row {
+    margin: 0 10px;
+    min-height: 12px;
+}
+.pip-time {
+    font-size: var(--font-caption2);
+    color: var(--fs-secondary);
+    font-variant-numeric: tabular-nums;
+}
+.pip-progress {
+    min-height: 8px;
+}
+
+.pip-transport {
+    padding: 0;
+}
+.pip-control-button,
+.pip-play-pause {
+    min-width: 100px;
+    min-height: 40px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-sm);
+    background-color: transparent;
+    color: var(--fs-text);
+}
+.pip-control-button:hover {
+    background-color: var(--fs-hover);
+}
+.pip-control-button:active {
+    background-color: var(--fs-active);
+}
+.pip-play-pause {
     border-radius: var(--radius-sm);
     background-color: var(--accent-color);
     color: var(--accent-on);
-    box-shadow: 0 4px 16px var(--accent-shadow);
+    box-shadow: 0 2px 10px var(--accent-shadow);
 }
 .pip-play-pause:hover {
     background-color: var(--accent-hover);
 }
 .pip-play-pause:active {
-    transform: scale(0.95);
+    background-color: var(--accent-active);
+    transform: scale(0.96);
 }
-
-/* Progress */
-.pip-progress-row {
-    margin: 4px 0;
-}
-.pip-time {
-    font-size: var(--font-caption2);
-    color: var(--text-tertiary);
-    font-variant-numeric: tabular-nums;
-    min-width: 40px;
-}
-.pip-progress {
-    /* ProgressWave styles */
-}
-
-/* Lyrics */
-.pip-lyrics-row {
-    margin-top: 4px;
-}
-.pip-lyrics {
-    font-size: var(--font-caption1);
-    color: var(--text-secondary);
-    font-style: italic;
-}
-
-/* Footer */
-.pip-footer {
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border-subtle);
-}
-.pip-mode-button {
-    min-width: 32px;
-    min-height: 32px;
-    border-radius: var(--radius-sm);
-    padding: 4px;
-    color: var(--text-tertiary);
-}
-.pip-mode-button:hover {
-    background-color: var(--bg-hover);
-    color: var(--text-primary);
-}
-.pip-mode-button:checked {
+.pip-section-toggle:checked {
     color: var(--accent-color);
     background-color: var(--accent-bg);
 }
-.pip-volume-button {
-    min-width: 32px;
-    min-height: 32px;
-    border-radius: var(--radius-sm);
-    padding: 4px;
-    color: var(--text-tertiary);
-}
-.pip-volume-button:hover {
-    background-color: var(--bg-hover);
-    color: var(--text-primary);
-}
 
-/* Linked box for mode buttons */
-.linked > *:first-child {
-    border-top-right-radius: 0;
-    border-bottom-right-radius: 0;
-}
-.linked > *:last-child {
-    border-top-left-radius: 0;
-    border-bottom-left-radius: 0;
-}
-.linked > *:not(:first-child):not(:last-child) {
-    border-radius: 0;
-}
-
-/* Volume scale in popover */
-.pip-volume-scale {
-    min-width: 24px;
-    min-height: 100px;
-}
-.pip-volume-scale slider {
-    min-width: 14px;
-    min-height: 14px;
-    border-radius: 3px;
-    background-color: var(--text-primary);
-    border: none;
-    box-shadow: 0 2px 8px var(--shadow-subtle);
-}
-.pip-volume-scale slider:hover {
-    background-color: var(--text-primary);
-}
-.pip-volume-scale trough {
-    min-width: 4px;
-    border-radius: 2px;
-    background-color: var(--bg-tertiary);
-}
-.pip-volume-scale highlight {
-    background-color: var(--accent-color);
-    border-radius: 2px;
+/* Shared focus treatment for every interactive mini-player control. */
+.pip-top-button:focus-visible,
+.pip-window .fullscreen-close-button:focus-visible,
+.pip-control-button:focus-visible,
+.pip-play-pause:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
 }
 
 /* ============================================================================
@@ -2214,8 +2262,9 @@ searchentry:focus,
 .now-playing-control-button:focus-visible,
 .now-playing-mode-button:focus-visible,
 .pip-control-button:focus-visible,
+.pip-mode-button:focus-visible,
 .pip-volume-button:focus-visible,
-.pip-close-button:focus-visible {
+.pip-window .fullscreen-control-button:focus-visible {
     outline: 2px solid var(--border-focus);
     outline-offset: 2px;
 }

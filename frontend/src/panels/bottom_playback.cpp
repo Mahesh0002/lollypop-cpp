@@ -307,13 +307,11 @@ void BottomPlayback::on_pip_clicked(GtkButton*, gpointer user_data) {
     auto* self = static_cast<BottomPlayback*>(user_data);
     if (self->main_window_ && self->main_window_->get_application()) {
         auto* app = self->main_window_->get_application();
-        static bool pip_visible = false;
-        if (pip_visible) {
+        if (app->is_pip_visible()) {
             app->hide_pip();
         } else {
             app->show_pip();
         }
-        pip_visible = !pip_visible;
     }
 }
 

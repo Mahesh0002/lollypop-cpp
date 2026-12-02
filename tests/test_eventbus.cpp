@@ -12,13 +12,33 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <vector>
 
 using namespace lollypop;
 
 class EventBusTest : public ::testing::Test {
 protected:
-    void SetUp() override {}
-    void TearDown() override {}
+    void TearDown() override {
+        // EventBus is a process-wide singleton. Leaving handlers subscribed
+        // keeps references to dead test locals, which later publishes would
+        // invoke with undefined behaviour.
+        for (auto id : handler_ids_) {
+            EventBus::instance().unsubscribe(id);
+        }
+        handler_ids_.clear();
+        EventBus::instance().drain();
+    }
+
+    EventBus::HandlerId subscribe(const std::string& type,
+                                  EventBus::Handler handler) {
+        const auto id =
+            EventBus::instance().subscribe(type, std::move(handler));
+        handler_ids_.push_back(id);
+        return id;
+    }
+
+private:
+    std::vector<EventBus::HandlerId> handler_ids_;
 };
 
 // Helper to make a string payload event using ErrorEvent (has a message string)
@@ -35,11 +55,11 @@ static std::string get_string_payload(const Event& event) {
     return std::get<ErrorEvent>(event.payload).message;
 }
 
-TEST(EventBusTest, FifoOrdering) {
+TEST_F(EventBusTest, FifoOrdering) {
     std::vector<std::string> received;
     std::mutex mutex;
 
-    (void)EventBus::instance().subscribe("fifo_test", [&](const Event& event) {
+    (void)subscribe("fifo_test", [&](const Event& event) {
         std::lock_guard<std::mutex> lock(mutex);
         received.push_back(get_string_payload(event));
     });
@@ -57,11 +77,11 @@ TEST(EventBusTest, FifoOrdering) {
     EXPECT_EQ(received[2], "third");
 }
 
-TEST(EventBusTest, ConflatedLatestWins) {
+TEST_F(EventBusTest, ConflatedLatestWins) {
     std::string latest;
     std::mutex mutex;
 
-    (void)EventBus::instance().subscribe("position", [&](const Event& event) {
+    (void)subscribe("position", [&](const Event& event) {
         std::lock_guard<std::mutex> lock(mutex);
         latest = get_string_payload(event);
     });
@@ -77,12 +97,12 @@ TEST(EventBusTest, ConflatedLatestWins) {
     EXPECT_EQ(latest, "v3");
 }
 
-TEST(EventBusTest, FifoAndConflatedIndependent) {
+TEST_F(EventBusTest, FifoAndConflatedIndependent) {
     std::vector<std::string> fifo_events;
     std::string conflated_event;
     std::mutex mutex;
 
-    EventBus::instance().subscribe("mixed", [&](const Event& event) {
+    subscribe("mixed", [&](const Event& event) {
         std::lock_guard<std::mutex> lock(mutex);
         if (event.event_class == EventClass::Fifo) {
             fifo_events.push_back(get_string_payload(event));
@@ -105,11 +125,11 @@ TEST(EventBusTest, FifoAndConflatedIndependent) {
     EXPECT_EQ(conflated_event, "c2");
 }
 
-TEST(EventBusTest, UnsubscribeStopsDelivery) {
+TEST_F(EventBusTest, UnsubscribeStopsDelivery) {
     int count = 0;
     std::mutex mutex;
 
-    auto id = EventBus::instance().subscribe("unsub_test", [&](const Event&) {
+    auto id = subscribe("unsub_test", [&](const Event&) {
         std::lock_guard<std::mutex> lock(mutex);
         ++count;
     });
@@ -133,11 +153,11 @@ TEST(EventBusTest, UnsubscribeStopsDelivery) {
     }
 }
 
-TEST(EventBusTest, PositionUpdateConflation) {
+TEST_F(EventBusTest, PositionUpdateConflation) {
     PositionUpdate latest;
     std::mutex mutex;
 
-    (void)EventBus::instance().subscribe("position", [&](const Event& event) {
+    (void)subscribe("position", [&](const Event& event) {
         std::lock_guard<std::mutex> lock(mutex);
         latest = std::get<PositionUpdate>(event.payload);
     });
@@ -154,11 +174,11 @@ TEST(EventBusTest, PositionUpdateConflation) {
     EXPECT_DOUBLE_EQ(latest.playback_rate, 1.0);
 }
 
-TEST(EventBusTest, MpscPublishing) {
+TEST_F(EventBusTest, MpscPublishing) {
     std::atomic<int> received_count{0};
     std::mutex mutex;
 
-    (void)EventBus::instance().subscribe("mpsc_test", [&](const Event&) {
+    (void)subscribe("mpsc_test", [&](const Event&) {
         std::lock_guard<std::mutex> lock(mutex);
         ++received_count;
     });
@@ -181,10 +201,10 @@ TEST(EventBusTest, MpscPublishing) {
     EXPECT_EQ(received_count, 500);
 }
 
-TEST(EventBusTest, UnknownEventTypeNoCrash) {
+TEST_F(EventBusTest, UnknownEventTypeNoCrash) {
     bool called = false;
 
-    EventBus::instance().subscribe("known_type", [&](const Event&) { called = true; });
+    subscribe("known_type", [&](const Event&) { called = true; });
 
     // Publish to a type with no subscribers - should not crash
     EventBus::instance().publish_fifo(make_string_event("unknown_type", "x"));

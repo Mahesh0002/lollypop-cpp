@@ -59,13 +59,28 @@ struct AudioEngine::Impl {
     guint bus_watch_id = 0;
     guint position_timeout_id = 0;
 
+    // The appsink "new-sample" handler runs on a GStreamer streaming thread.
+    // It must never dereference Impl: shutdown() can destroy Impl while a
+    // sample is being processed. The handler therefore holds a shared_ptr to
+    // this independent state; the signal closure owns the rest.
+    struct VizCallbackState {
+        std::mutex mutex;
+        std::function<void(const float*, size_t)> cb;
+    };
+    struct VizSignalData {
+        std::shared_ptr<VizCallbackState> state;
+    };
+
     // Callback storage (protected by callback_mutex for thread safety)
     std::mutex callback_mutex;
     std::function<void(double position, double duration)> position_cb;
     std::function<void(PlaybackState)> state_cb;
     std::function<void()> eos_cb;
     std::function<void(const std::string&)> error_cb;
-    std::function<void(const float*, size_t)> viz_cb;
+    std::shared_ptr<VizCallbackState> viz_state =
+        std::make_shared<VizCallbackState>();
+    // Owned by the appsink signal closure (freed by its GDestroyNotify).
+    VizSignalData* viz_signal_data = nullptr;
 
     // Playback state
     PlaybackState current_state = PlaybackState::Stopped;
@@ -235,6 +250,13 @@ void AudioEngine::shutdown() {
     if (impl->appsink) {
         g_signal_handlers_disconnect_by_data(impl->appsink, this);
         g_signal_handlers_disconnect_by_data(impl->appsink, impl);
+        if (impl->viz_signal_data) {
+            // Runs the closure's GDestroyNotify; no streaming callback can
+            // touch the shared state after this point.
+            g_signal_handlers_disconnect_by_data(impl->appsink,
+                                                 impl->viz_signal_data);
+            impl->viz_signal_data = nullptr;
+        }
         g_object_set(impl->appsink, "emit-signals", FALSE, nullptr);
     }
 
@@ -256,7 +278,10 @@ void AudioEngine::shutdown() {
         impl->state_cb = nullptr;
         impl->eos_cb = nullptr;
         impl->error_cb = nullptr;
-        impl->viz_cb = nullptr;
+    }
+    {
+        std::lock_guard<std::mutex> viz_lock(impl->viz_state->mutex);
+        impl->viz_state->cb = nullptr;
     }
 
     impl->current_state = PlaybackState::Stopped;
@@ -438,8 +463,15 @@ bool AudioEngine::Impl::build_pipeline(const std::string& uri) {
     // Feed the visualizer from the appsink branch. The handler runs on the
     // streaming thread, converts interleaved S16 stereo to mono float, then
     // hands the samples to VisualizerEngine (via set_viz_samples_callback).
-    g_signal_connect(appsink, "new-sample",
-                     G_CALLBACK(on_viz_sample), this);
+    // The handler receives closure-owned data, not Impl, so a streaming
+    // callback can never touch a destroyed AudioEngine.
+    viz_signal_data = new VizSignalData{viz_state};
+    g_signal_connect_data(appsink, "new-sample",
+                          G_CALLBACK(on_viz_sample), viz_signal_data,
+                          [](gpointer data, GClosure*) {
+                              delete static_cast<VizSignalData*>(data);
+                          },
+                          GConnectFlags(0));
 
     // Set the post-tee volume to the initial level.
     g_object_set(volume_element, "volume", volume_, nullptr);
@@ -506,7 +538,11 @@ bool AudioEngine::Impl::build_pipeline(const std::string& uri) {
 
 GstFlowReturn AudioEngine::Impl::on_viz_sample(GstAppSink* sink,
                                                gpointer user_data) {
-    auto* impl = static_cast<Impl*>(user_data);
+    auto* data = static_cast<VizSignalData*>(user_data);
+    if (!data || !data->state) return GST_FLOW_EOS;
+    // Copy the shared state before doing any work: from here on this callback
+    // is independent of Impl's lifetime.
+    const auto state = data->state;
     GstSample* sample = gst_app_sink_pull_sample(sink);
     if (!sample) {
         return gst_app_sink_is_eos(sink) ? GST_FLOW_EOS : GST_FLOW_ERROR;
@@ -529,8 +565,8 @@ GstFlowReturn AudioEngine::Impl::on_viz_sample(GstAppSink* sink,
 
         std::function<void(const float*, size_t)> cb;
         {
-            std::lock_guard<std::mutex> lock(impl->callback_mutex);
-            cb = impl->viz_cb;
+            std::lock_guard<std::mutex> lock(state->mutex);
+            cb = state->cb;
         }
         if (cb && !mono.empty()) cb(mono.data(), mono.size());
 
@@ -571,6 +607,8 @@ void AudioEngine::Impl::destroy_pipeline() {
     viz_audioresample = nullptr;
     viz_capsfilter = nullptr;
     appsink = nullptr;
+    // The signal closure owns and frees this data via its destroy notify.
+    viz_signal_data = nullptr;
     audio_queue = nullptr;
     volume_element = nullptr;
     autoaudiosink = nullptr;
@@ -628,8 +666,12 @@ bool AudioEngine::Impl::build_next_track(const std::string& file_path) {
     g_signal_connect(next_decodebin, "pad-added",
                      G_CALLBACK(on_next_decodebin_pad_added), this);
 
-    // Listen for about-to-finish on the current decodebin
+    // Listen for about-to-finish on the current decodebin. Disconnect any
+    // handler left by a previous preroll so rebuilds cannot stack handlers.
     if (decodebin) {
+        g_signal_handlers_disconnect_by_func(
+            decodebin,
+            reinterpret_cast<gpointer>(G_CALLBACK(on_about_to_finish)), this);
         g_signal_connect(decodebin, "about-to-finish",
                          G_CALLBACK(on_about_to_finish), this);
     }
@@ -708,11 +750,16 @@ void AudioEngine::Impl::on_about_to_finish(GstElement* /*decodebin*/, gpointer u
     }
     if (audioconvert_sink) gst_object_unref(audioconvert_sink);
 
-    // Clean up old decodebin
+    // Clean up old decodebin. Disconnect BOTH handlers before unref'ing it;
+    // leaving "about-to-finish" connected can fire on a destroyed object.
     if (impl->decodebin) {
         g_signal_handlers_disconnect_by_func(impl->decodebin,
                                              reinterpret_cast<gpointer>(
                                                  G_CALLBACK(Impl::on_decodebin_pad_added)),
+                                             impl);
+        g_signal_handlers_disconnect_by_func(impl->decodebin,
+                                             reinterpret_cast<gpointer>(
+                                                 G_CALLBACK(Impl::on_about_to_finish)),
                                              impl);
         gst_element_set_state(GST_ELEMENT(impl->decodebin), GST_STATE_NULL);
         gst_bin_remove(GST_BIN(impl->pipeline), impl->decodebin);
@@ -1151,8 +1198,8 @@ void AudioEngine::set_error_callback(ErrorCallback cb) {
 }
 
 void AudioEngine::set_viz_samples_callback(VizSamplesCallback cb) {
-    std::lock_guard<std::mutex> lock(impl_->callback_mutex);
-    impl_->viz_cb = std::move(cb);
+    std::lock_guard<std::mutex> lock(impl_->viz_state->mutex);
+    impl_->viz_state->cb = std::move(cb);
 }
 
 // ---------------------------------------------------------------------------
@@ -1340,11 +1387,12 @@ void AudioEngine::Impl::update_position() {
         have_dur ? static_cast<double>(dur_ns) / GST_SECOND : 0.0;
 
     double position;
-    if (seek_pending.load(std::memory_order_relaxed)) {
+    if (seek_pending.load(std::memory_order_acquire)) {
         // A flush seek is in flight; report the requested target instead of
-        // the stale pre-seek pipeline position.
+        // the stale pre-seek pipeline position. Acquire synchronizes with the
+        // stores in AudioEngine::seek().
         position = static_cast<double>(
-            pending_seek_position.load(std::memory_order_relaxed)) / GST_SECOND;
+            pending_seek_position.load(std::memory_order_acquire)) / GST_SECOND;
     } else {
         position =
             have_pos ? static_cast<double>(pos_ns) / GST_SECOND : 0.0;

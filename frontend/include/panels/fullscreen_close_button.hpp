@@ -18,7 +18,11 @@ class FullscreenCloseButton {
 public:
     using ClickCallback = std::function<void()>;
 
-    FullscreenCloseButton();
+    // Tooltip/label overrides let the PiP mini-player reuse this control.
+    explicit FullscreenCloseButton(
+        const char* tooltip = "Leave fullscreen",
+        const char* accessible_label = "Leave fullscreen player",
+        int icon_size = 18);
     ~FullscreenCloseButton();
 
     FullscreenCloseButton(const FullscreenCloseButton&) = delete;

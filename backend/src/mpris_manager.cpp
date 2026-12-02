@@ -744,15 +744,18 @@ struct MprisManager::Impl {
         if (position_poll_outstanding_.exchange(true)) return;
 
         uint64_t gen = ++position_poll_generation_;
-        auto name = entry->info.dbus_name;
+        const auto name = entry->info.dbus_name;
         query_position_async(name, gen,
-            [this, gen](double position) {
+            [this, gen, name](double position) {
                 // Drop stale results if a newer poll superseded this one.
                 if (position_poll_generation_.load() != gen) {
                     position_poll_outstanding_ = false;
                     return;
                 }
                 position_poll_outstanding_ = false;
+                // The active player may have changed while the D-Bus call was
+                // in flight; never apply its position to a different player.
+                if (active_name != name) return;
                 PlayerEntry* e = active_entry();
                 if (e && e->info.is_playing) {
                     e->info.position = position;

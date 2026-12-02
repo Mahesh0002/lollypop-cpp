@@ -26,6 +26,8 @@
 #include <condition_variable>
 #include <optional>
 #include <cstdint>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "types.hpp"
 
@@ -126,6 +128,10 @@ private:
     CacheManager* cache_ = nullptr;
 
     std::queue<QueuedRequest> queue_;
+    // track_id -> callbacks for requests coalesced with an in-flight fetch.
+    std::unordered_set<std::string> in_flight_tracks_;
+    std::unordered_map<std::string, std::vector<LyricsReadyCallback>>
+        pending_callbacks_;
     mutable std::mutex queue_mutex_;
     std::condition_variable queue_cv_;
 

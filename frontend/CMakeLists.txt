@@ -15,6 +15,8 @@ set(FRONTEND_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/panels/fullscreen_queue_panel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/panels/left_sidebar.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/panels/middle_library.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/panels/pip_queue_section.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/panels/pip_section_host.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/panels/pip_window.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/panels/progress_wave.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/panels/right_now_playing.cpp
@@ -52,6 +54,7 @@ set(FRONTEND_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SongsPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/theme/AccentColorManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/theme/ThemeManager.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/util/media_controls.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/util/safe_gtk.cpp
     ${CMAKE_SOURCE_DIR}/src/lyrics/LrcParser.cpp
 )
@@ -108,6 +111,9 @@ set(FRONTEND_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/include/panels/fullscreen_queue_panel.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/panels/left_sidebar.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/panels/middle_library.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/panels/pip_queue_section.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/panels/pip_section_host.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/panels/pip_section_metrics.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/panels/pip_window.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/panels/progress_wave.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/panels/right_now_playing.hpp
@@ -117,6 +123,7 @@ set(FRONTEND_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/include/services/MockLibraryService.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/services/MockLyricsService.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/util/accessibility.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/util/media_controls.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/util/safe_gtk.hpp
 )
 

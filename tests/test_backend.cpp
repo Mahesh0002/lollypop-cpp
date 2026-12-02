@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include "controller.hpp"
 #include "external_providers.hpp"
+#include "lyrics_manager.hpp"
 #include "manager.hpp"
 
 using namespace lollypop;
@@ -167,6 +168,30 @@ TEST(StorageBatchTest, LargeLookupAndUnboundedPagination) {
               static_cast<size_t>(kCount));
 
     storage.shutdown();
+}
+
+TEST(LyricsManagerTest, AllTimestampsShareTrailingText) {
+    const auto lines = LyricsManager::parse_lrc("[00:01.00][00:02.00]Hello");
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_DOUBLE_EQ(lines[0].start_time_seconds, 1.0);
+    EXPECT_EQ(lines[0].text, "Hello");
+    EXPECT_DOUBLE_EQ(lines[1].start_time_seconds, 2.0);
+    EXPECT_EQ(lines[1].text, "Hello");
+}
+
+TEST(LyricsManagerTest, InlineTimestampsOwnFollowingText) {
+    const auto lines =
+        LyricsManager::parse_lrc("[00:01.00]First[00:02.00]Second");
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_DOUBLE_EQ(lines[0].start_time_seconds, 1.0);
+    EXPECT_EQ(lines[0].text, "First");
+    EXPECT_DOUBLE_EQ(lines[1].start_time_seconds, 2.0);
+    EXPECT_EQ(lines[1].text, "Second");
+}
+
+TEST(LyricsManagerTest, IgnoresMetadataTags) {
+    EXPECT_TRUE(
+        LyricsManager::parse_lrc("[ti:Song Title]\r\n[ar:Artist]").empty());
 }
 
 int main(int argc, char** argv) {

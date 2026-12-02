@@ -12,6 +12,7 @@
 #include "controller.hpp"
 #include "services/IPlayerService.hpp"
 #include "ui/theme/ThemeManager.hpp"
+#include "timing.hpp"
 
 #include <gtk/gtk.h>
 #include <glib/gstdio.h>
@@ -85,11 +86,10 @@ Application::Application(const std::string& application_id)
 }
 
 Application::~Application() {
-    // Destroy the main window first: it clears all backend callbacks, so the
-    // PiP window cannot receive a late callback while it is being torn down.
-    // PiP needs the complete type here for its own destruction.
-    main_window_.reset();
+    // Destroy the PiP first: its queue surface borrows MainWindow and the
+    // library service, so it must stop observing them before they disappear.
     pip_window_.reset();
+    main_window_.reset();
     thumbnail_generator_.reset();
     artwork_cache_.reset();
     ArtworkView::configure_cache(nullptr, nullptr);
@@ -141,9 +141,13 @@ void Application::show_pip() {
 
 void Application::hide_pip() {
     if (pip_window_) {
-        // Hide the window but keep it alive for reuse
-        gtk_widget_set_visible(pip_window_->get_widget(), FALSE);
+        // Keep the overlay widget alive so reopening stays in sync.
+        pip_window_->hide();
     }
+}
+
+bool Application::is_pip_visible() const {
+    return pip_window_ && pip_window_->is_visible();
 }
 
 void Application::on_activate() {
@@ -172,25 +176,34 @@ void Application::on_activate() {
         [](gpointer data) -> gboolean {
             auto* self = static_cast<Application*>(data);
             if (!self->backend_) return G_SOURCE_REMOVE;
-            if (!self->backend_->initialize()) {
+            timing::mark("backend_init_start");
+            const bool initialized = self->backend_->initialize();
+            timing::mark("backend_init_done");
+            if (!initialized) {
                 std::cerr << "Failed to initialize backend" << std::endl;
             }
             if (self->main_window_) {
                 self->main_window_->setup_after_backend();
             }
+            if (initialized) {
+                // The window is already presented. A short low-priority timeout
+                // gives the first frame a chance to paint without making the
+                // library wait on the old fixed 1.5s startup delay.
+                timing::mark("initial_scan_scheduled");
+                g_timeout_add_full(
+                    G_PRIORITY_LOW, 100,
+                    [](gpointer scan_data) -> gboolean {
+                        auto* scan_self = static_cast<Application*>(scan_data);
+                        if (scan_self->backend_) {
+                            scan_self->backend_->scan_default_music_library();
+                        }
+                        return G_SOURCE_REMOVE;
+                    },
+                    self, nullptr);
+            }
             return G_SOURCE_REMOVE;
         },
         this);
-
-    // Delay the initial scan until the window has had a chance to paint.
-    g_timeout_add_full(
-        G_PRIORITY_DEFAULT, 1500,
-        [](gpointer data) -> gboolean {
-            auto* self = static_cast<Application*>(data);
-            if (self->backend_) self->backend_->scan_default_music_library();
-            return G_SOURCE_REMOVE;
-        },
-        this, nullptr);
 }
 
 void Application::on_startup() {
@@ -223,9 +236,9 @@ void Application::set_accent_preset(std::size_t index) {
 }
 
 void Application::on_shutdown() {
-    // Cleanup - destructor handles remaining cleanup
-    main_window_.reset();
+    // Cleanup - destructor handles remaining cleanup. PiP borrows MainWindow.
     pip_window_.reset();
+    main_window_.reset();
     thumbnail_generator_.reset();
     artwork_cache_.reset();
     ArtworkView::configure_cache(nullptr, nullptr);

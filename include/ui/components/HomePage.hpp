@@ -104,6 +104,7 @@ private:
     void on_track_played(const Track& track);
     void on_track_liked(const Track& track, bool liked);
     void on_album_played(const Album& album);
+    void on_album_play_toggled(const Album& album);
     void on_album_clicked(const Album& album);
 };
 

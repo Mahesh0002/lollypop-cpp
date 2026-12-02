@@ -7,6 +7,7 @@
 #include "panels/progress_wave.hpp"
 #include "ui/components/ArtworkView.hpp"
 #include "util/accessibility.hpp"
+#include "util/media_controls.hpp"
 #include "util/safe_gtk.hpp"
 
 #include <gtk/gtk.h>
@@ -16,41 +17,6 @@
 
 namespace lollypop {
 namespace {
-
-GtkWidget* create_icon_button(const char* icon_name,
-                              int pixel_size,
-                              const char* tooltip,
-                              const char* accessible_label) {
-    GtkWidget* button = gtk_button_new();
-    gtk_button_set_has_frame(GTK_BUTTON(button), FALSE);
-    gtk_widget_add_css_class(button, "fullscreen-control-button");
-    gtk_widget_set_size_request(button, 44, 44);
-    gtk_widget_set_tooltip_text(button, tooltip);
-    accessibility::set_label(button, accessible_label);
-
-    GtkWidget* icon = gtk_image_new_from_icon_name(icon_name);
-    gtk_image_set_pixel_size(GTK_IMAGE(icon), pixel_size);
-    safe_button_set_child(GTK_BUTTON(button), icon);
-    return button;
-}
-
-GtkWidget* create_icon_toggle_button(const char* icon_name,
-                                     int pixel_size,
-                                     const char* tooltip,
-                                     const char* accessible_label) {
-    GtkWidget* button = gtk_toggle_button_new();
-    gtk_button_set_has_frame(GTK_BUTTON(button), FALSE);
-    gtk_widget_add_css_class(button, "fullscreen-control-button");
-    gtk_widget_add_css_class(button, "fullscreen-mode-button");
-    gtk_widget_set_size_request(button, 44, 44);
-    gtk_widget_set_tooltip_text(button, tooltip);
-    accessibility::set_label(button, accessible_label);
-
-    GtkWidget* icon = gtk_image_new_from_icon_name(icon_name);
-    gtk_image_set_pixel_size(GTK_IMAGE(icon), pixel_size);
-    safe_button_set_child(GTK_BUTTON(button), icon);
-    return button;
-}
 
 } // namespace
 
@@ -140,8 +106,10 @@ void FullscreenPlayerPanel::create_progress() {
     gtk_widget_set_valign(row, GTK_ALIGN_CENTER);
     gtk_widget_set_visible(row, TRUE);
 
-    GtkWidget* prev_button = create_icon_button(
-        "media-skip-backward-symbolic", 22, "Previous track", "Previous track");
+    GtkWidget* prev_button = media_controls::create_icon_button(
+        "media-skip-backward-symbolic", 22, "fullscreen-control-button",
+        "Previous track", "Previous track");
+    gtk_widget_set_size_request(prev_button, 44, 44);
     g_signal_connect(prev_button, "clicked", G_CALLBACK(on_prev_clicked), this);
     safe_box_append(GTK_BOX(row), prev_button);
 
@@ -158,8 +126,10 @@ void FullscreenPlayerPanel::create_progress() {
     });
     safe_box_append(GTK_BOX(row), progress);
 
-    GtkWidget* next_button = create_icon_button(
-        "media-skip-forward-symbolic", 22, "Next track", "Next track");
+    GtkWidget* next_button = media_controls::create_icon_button(
+        "media-skip-forward-symbolic", 22, "fullscreen-control-button",
+        "Next track", "Next track");
+    gtk_widget_set_size_request(next_button, 44, 44);
     g_signal_connect(next_button, "clicked", G_CALLBACK(on_next_clicked), this);
     safe_box_append(GTK_BOX(row), next_button);
 
@@ -176,33 +146,38 @@ void FullscreenPlayerPanel::create_controls() {
     gtk_widget_set_valign(row, GTK_ALIGN_CENTER);
     gtk_widget_set_visible(row, TRUE);
 
-    shuffle_button_ = create_icon_toggle_button(
-        "media-playlist-shuffle-symbolic", 18, "Shuffle", "Shuffle");
+    shuffle_button_ = media_controls::create_icon_toggle_button(
+        "media-playlist-shuffle-symbolic", 18,
+        "fullscreen-control-button fullscreen-mode-button",
+        "Shuffle", "Shuffle");
+    gtk_widget_set_size_request(shuffle_button_, 44, 44);
     g_signal_connect(shuffle_button_, "toggled",
                      G_CALLBACK(on_shuffle_toggled), this);
     safe_box_append(GTK_BOX(row), shuffle_button_);
 
-    repeat_button_ = create_icon_toggle_button(
-        "media-playlist-repeat-symbolic", 18, "Repeat all", "Repeat all");
+    repeat_button_ = media_controls::create_icon_toggle_button(
+        "media-playlist-repeat-symbolic", 18,
+        "fullscreen-control-button fullscreen-mode-button",
+        "Repeat all", "Repeat all");
+    gtk_widget_set_size_request(repeat_button_, 44, 44);
     g_signal_connect(repeat_button_, "toggled",
                      G_CALLBACK(on_repeat_toggled), this);
     safe_box_append(GTK_BOX(row), repeat_button_);
 
-    loop_button_ = create_icon_toggle_button(
-        "media-playlist-repeat-song-symbolic", 18, "Repeat one", "Repeat one");
+    loop_button_ = media_controls::create_icon_toggle_button(
+        "media-playlist-repeat-song-symbolic", 18,
+        "fullscreen-control-button fullscreen-mode-button",
+        "Repeat one", "Repeat one");
+    gtk_widget_set_size_request(loop_button_, 44, 44);
     g_signal_connect(loop_button_, "toggled",
                      G_CALLBACK(on_loop_toggled), this);
     safe_box_append(GTK_BOX(row), loop_button_);
 
-    play_button_ = gtk_button_new();
-    gtk_button_set_has_frame(GTK_BUTTON(play_button_), FALSE);
-    gtk_widget_add_css_class(play_button_, "fullscreen-play-button");
+    play_button_ = media_controls::create_icon_button(
+        "media-playback-start-symbolic", 24, "fullscreen-play-button",
+        "Play", "Start playback");
     gtk_widget_set_size_request(play_button_, 44, 44);
-    gtk_widget_set_tooltip_text(play_button_, "Play");
-    accessibility::set_label(play_button_, "Start playback");
-    play_icon_ = gtk_image_new_from_icon_name("media-playback-start-symbolic");
-    gtk_image_set_pixel_size(GTK_IMAGE(play_icon_), 24);
-    safe_button_set_child(GTK_BUTTON(play_button_), play_icon_);
+    play_icon_ = gtk_button_get_child(GTK_BUTTON(play_button_));
     g_signal_connect(play_button_, "clicked", G_CALLBACK(on_play_clicked), this);
     safe_box_append(GTK_BOX(row), play_button_);
 

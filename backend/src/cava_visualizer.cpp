@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -239,36 +240,44 @@ std::string CavaVisualizer::generate_default_config(int bars, int framerate) {
         "[smoothing]\n"
         "noise_reduction = 20\n";
 
-    // Use a secure temporary file (mkstemp-style) in the user's runtime dir
-    // instead of a predictable /tmp path.
-    std::string path;
+    // Create a private temporary file in the user's runtime dir. Writing via
+    // the mkstemp descriptor avoids a close/reopen TOCTOU window.
+    std::string dir;
     if (const char* xdg_runtime = std::getenv("XDG_RUNTIME_DIR")) {
-        path = xdg_runtime;
+        dir = xdg_runtime;
     } else if (const char* home = std::getenv("HOME")) {
-        path = home + std::string("/.cache/lollypop-cpp");
+        dir = home + std::string("/.cache/lollypop-cpp");
     } else {
-        path = "/tmp";
+        std::cerr << "CAVA: no safe temporary directory available" << std::endl;
+        return {};
     }
-    path += "/lollypop-cava-config-XXXXXX";
 
-    // Create the temp file securely.
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        std::cerr << "CAVA: cannot create config directory " << dir << ": "
+                  << ec.message() << std::endl;
+        return {};
+    }
+
+    std::string path = dir + "/lollypop-cava-config-XXXXXX";
     std::vector<char> buf(path.begin(), path.end());
     buf.push_back('\0');
-    int fd = mkstemp(buf.data());
+    const int fd = mkstemp(buf.data());
     if (fd < 0) {
-        // Fall back to a simple pid-based name.
-        path = "/tmp/lollypop-cava-config-" + std::to_string(getpid()) + ".txt";
-    } else {
-        ::close(fd);
-        path = buf.data();
+        std::cerr << "CAVA: cannot create temporary config file" << std::endl;
+        return {};
     }
 
-    std::ofstream file(path);
-    if (file) {
-        file << config;
-        file.close();
+    FILE* file = fdopen(fd, "w");
+    if (!file) {
+        ::close(fd);
+        ::unlink(buf.data());
+        return {};
     }
-    return path;
+    std::fputs(config.c_str(), file);
+    std::fclose(file);
+    return std::string(buf.data());
 }
 
 }  // namespace lollypop

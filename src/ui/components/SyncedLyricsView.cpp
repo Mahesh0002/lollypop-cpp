@@ -59,9 +59,11 @@ double line_fraction(const SyncedLyricLine& line, int position_ms,
 // lines have room to travel upwards before they fade away.
 static constexpr double kAnchorFraction = 0.28;
 static constexpr double kFallbackAnchorPx = 90.0;
-static constexpr double kScrollTimeConstant = 0.22; // seconds
+static constexpr double kScrollTimeConstant = 0.08; // seconds
 static constexpr double kManualPauseSeconds = 4.0;
 static constexpr int LAST_LINE_FALLBACK_MS = 6000;
+static constexpr int kCompactLineHeight = 24;
+static constexpr int kCompactViewportHeight = 3 * kCompactLineHeight;
 
 void SyncedLyricsView::create_widget() {
     widget_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -70,18 +72,24 @@ void SyncedLyricsView::create_widget() {
     if (fullscreen_) {
         gtk_widget_add_css_class(widget_, "fullscreen");
     }
+    if (compact_) {
+        gtk_widget_add_css_class(widget_, "compact");
+    }
     gtk_widget_set_hexpand(widget_, TRUE);
-    gtk_widget_set_vexpand(widget_, TRUE);
+    gtk_widget_set_vexpand(widget_, !compact_);
 
-    // Heading
-    heading_ = gtk_label_new("LYRICS");
-    gtk_widget_add_css_class(heading_, "lyrics-heading");
-    gtk_label_set_xalign(GTK_LABEL(heading_), 0.0);
-    gtk_widget_set_margin_start(heading_, 12);
-    gtk_widget_set_margin_end(heading_, 12);
-    gtk_widget_set_margin_top(heading_, 8);
-    gtk_widget_set_margin_bottom(heading_, 4);
-    gtk_box_append(GTK_BOX(widget_), heading_);
+    // Heading is omitted in the compact PiP surface so lyrics start flush with
+    // the metadata above them.
+    if (!compact_) {
+        heading_ = gtk_label_new("LYRICS");
+        gtk_widget_add_css_class(heading_, "lyrics-heading");
+        gtk_label_set_xalign(GTK_LABEL(heading_), 0.0);
+        gtk_widget_set_margin_start(heading_, 12);
+        gtk_widget_set_margin_end(heading_, 12);
+        gtk_widget_set_margin_top(heading_, 8);
+        gtk_widget_set_margin_bottom(heading_, 4);
+        gtk_box_append(GTK_BOX(widget_), heading_);
+    }
 
     // Scrolled window with list box
     scroller_ = gtk_scrolled_window_new();
@@ -89,14 +97,19 @@ void SyncedLyricsView::create_widget() {
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller_),
                                    GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(scroller_), TRUE);
-    gtk_widget_set_vexpand(scroller_, TRUE);
+    gtk_widget_set_vexpand(scroller_, !compact_);
     gtk_widget_set_hexpand(scroller_, TRUE);
+    if (compact_) {
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller_),
+                                       GTK_POLICY_NEVER, GTK_POLICY_EXTERNAL);
+        gtk_widget_set_size_request(scroller_, -1, kCompactViewportHeight);
+    }
 
     list_box_ = gtk_list_box_new();
     gtk_widget_add_css_class(list_box_, "lyrics-list");
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(list_box_), GTK_SELECTION_NONE);
     gtk_widget_set_hexpand(list_box_, TRUE);
-    gtk_widget_set_vexpand(list_box_, TRUE);
+    gtk_widget_set_vexpand(list_box_, !compact_);
 
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller_), list_box_);
     gtk_box_append(GTK_BOX(widget_), scroller_);
@@ -111,8 +124,9 @@ void SyncedLyricsView::create_widget() {
         widget_, &SyncedLyricsView::on_follow_tick, this, nullptr);
 }
 
-SyncedLyricsView::SyncedLyricsView(SeekCallback on_seek, bool fullscreen)
-    : on_seek_(std::move(on_seek)), fullscreen_(fullscreen) {
+SyncedLyricsView::SyncedLyricsView(SeekCallback on_seek, bool fullscreen,
+                                   bool compact)
+    : on_seek_(std::move(on_seek)), fullscreen_(fullscreen), compact_(compact) {
     create_widget();
 }
 
@@ -211,10 +225,10 @@ void SyncedLyricsView::set_message(const std::string& message) {
     gtk_label_set_xalign(GTK_LABEL(message_label_), fullscreen_ ? 0.0 : 0.5);
     gtk_label_set_yalign(GTK_LABEL(message_label_), 0.0);
     gtk_widget_set_hexpand(message_label_, TRUE);
-    gtk_widget_set_margin_start(message_label_, 12);
-    gtk_widget_set_margin_end(message_label_, 12);
-    gtk_widget_set_margin_top(message_label_, 24);
-    gtk_widget_set_margin_bottom(message_label_, 24);
+    gtk_widget_set_margin_start(message_label_, compact_ ? 10 : 12);
+    gtk_widget_set_margin_end(message_label_, compact_ ? 10 : 12);
+    gtk_widget_set_margin_top(message_label_, compact_ ? 2 : 24);
+    gtk_widget_set_margin_bottom(message_label_, compact_ ? 2 : 24);
 
     gtk_list_box_append(GTK_LIST_BOX(list_box_), message_label_);
     gtk_widget_show(message_label_);

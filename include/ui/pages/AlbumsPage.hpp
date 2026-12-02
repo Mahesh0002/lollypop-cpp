@@ -83,6 +83,7 @@ private:
                                gpointer user_data);
     static void on_scroll_changed(GtkAdjustment* adjustment, gpointer user_data);
     void on_album_played(const Album& album);
+    void on_album_play_toggled(const Album& album);
     void on_album_clicked(const Album& album);
 };
 

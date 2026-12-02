@@ -15,6 +15,7 @@
 #include "types.hpp"
 #include "ui/theme/ThemeManager.hpp"
 #include "util/accessibility.hpp"
+#include "util/media_controls.hpp"
 #include "util/safe_gtk.hpp"
 
 #include <gtk/gtk.h>
@@ -50,23 +51,6 @@ int panel_slide_offset(int root_width, int panel_width, double reveal) {
     const int centered_left = (root_width - panel_width) / 2;
     const int target_offset = std::max(0, centered_left - kPlayerLeftInset);
     return static_cast<int>(std::lround(target_offset * reveal));
-}
-
-GtkWidget* create_icon_button(const char* icon_name,
-                              int pixel_size,
-                              const char* tooltip,
-                              const char* accessible_label) {
-    GtkWidget* button = gtk_button_new();
-    gtk_button_set_has_frame(GTK_BUTTON(button), FALSE);
-    gtk_widget_add_css_class(button, "fullscreen-control-button");
-    gtk_widget_set_size_request(button, 44, 44);
-    gtk_widget_set_tooltip_text(button, tooltip);
-    accessibility::set_label(button, accessible_label);
-
-    GtkWidget* icon = gtk_image_new_from_icon_name(icon_name);
-    gtk_image_set_pixel_size(GTK_IMAGE(icon), pixel_size);
-    safe_button_set_child(GTK_BUTTON(button), icon);
-    return button;
 }
 
 } // namespace
@@ -261,8 +245,10 @@ void FullscreenPlayer::create_volume() {
     gtk_widget_set_valign(row, GTK_ALIGN_CENTER);
     gtk_widget_set_visible(row, TRUE);
 
-    volume_button_ = create_icon_button(
-        "audio-volume-high-symbolic", 20, "Volume", "Volume");
+    volume_button_ = media_controls::create_icon_button(
+        "audio-volume-high-symbolic", 20, "fullscreen-control-button",
+        "Volume", "Volume");
+    gtk_widget_set_size_request(volume_button_, 44, 44);
     gtk_widget_set_halign(volume_button_, GTK_ALIGN_START);
     g_signal_connect(volume_button_, "clicked",
                      G_CALLBACK(on_volume_clicked), this);

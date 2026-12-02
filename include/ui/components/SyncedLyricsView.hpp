@@ -18,7 +18,8 @@ class SyncedLyricsView {
 public:
     using SeekCallback = std::function<void(int position_ms)>;
 
-    SyncedLyricsView(SeekCallback on_seek = nullptr, bool fullscreen = false);
+    SyncedLyricsView(SeekCallback on_seek = nullptr, bool fullscreen = false,
+                     bool compact = false);
     ~SyncedLyricsView();
 
     GtkWidget* get_widget() const { return widget_; }
@@ -34,6 +35,7 @@ public:
 private:
     SeekCallback on_seek_;
     bool fullscreen_;
+    bool compact_;
     GdkRGBA accent_{0.65, 0.55, 0.98, 1.0};
 
     GtkWidget* widget_ = nullptr;

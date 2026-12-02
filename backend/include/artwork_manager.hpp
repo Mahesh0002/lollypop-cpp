@@ -110,6 +110,9 @@ private:
 
     // Priority queue: higher priority extracted first.
     std::priority_queue<QueuedRequest> queue_;
+    // Keys currently in queue_ (including one already being processed).
+    // Guarded by queue_mutex_; prevents a second copy of the same request.
+    std::unordered_set<std::string> queued_keys_;
     mutable std::mutex queue_mutex_;
     std::condition_variable queue_cv_;
 

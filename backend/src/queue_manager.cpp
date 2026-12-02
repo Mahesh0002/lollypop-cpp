@@ -217,8 +217,19 @@ bool QueueManager::set_current_index(size_t index) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (index >= queue_.size()) return false;
     current_index_ = index;
-    shuffle_dirty_ = true;
-    shuffle_pos_ = 0;
+    if (shuffle_ && !shuffle_dirty_) {
+        // Keep the shuffle cursor in sync with the new track so the next
+        // next_index()/previous_index() call continues from the right place.
+        const auto it = std::find(shuffle_order_.begin(),
+                                  shuffle_order_.end(), index);
+        shuffle_pos_ = it == shuffle_order_.end()
+                           ? 0
+                           : static_cast<size_t>(
+                                 std::distance(shuffle_order_.begin(), it));
+    } else {
+        shuffle_dirty_ = true;
+        shuffle_pos_ = 0;
+    }
     return true;
 }
 

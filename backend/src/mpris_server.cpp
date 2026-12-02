@@ -414,25 +414,42 @@ struct MprisServer::Impl {
 
         try {
             if (property_name == "Shuffle") {
-                shuffle = Glib::VariantBase::cast_dynamic<Glib::Variant<bool>>(value).get();
+                const bool requested =
+                    Glib::VariantBase::cast_dynamic<Glib::Variant<bool>>(value).get();
+                shuffle = requested;
                 if (shuffle_cb) shuffle_cb(shuffle);
-                // Do NOT emit PropertiesChanged here - the backend will call
-                // update_shuffle() which emits the change. This prevents a
-                // feedback loop where MPRIS client -> callback -> backend -> MPRIS
-                // -> PropertiesChanged -> client -> ...
+                // Normally the backend calls update_shuffle(), which emits.
+                // If it rejected/normalized the value, reflect the real state
+                // so clients are not left stale.
+                if (shuffle != requested) {
+                    emit_properties_changed_simple(
+                        kPlayerInterface, "Shuffle",
+                        Glib::Variant<bool>::create(shuffle));
+                }
             } else if (property_name == "LoopStatus") {
                 Glib::ustring val_str =
                     Glib::VariantBase::cast_dynamic<Glib::Variant<Glib::ustring>>(value).get();
                 int state = loop_state_from_string(val_str.raw());
                 loop_status = val_str.raw();
                 if (loop_state_cb) loop_state_cb(state);
-                // Do NOT emit PropertiesChanged here - backend will emit.
+                const std::string effective = loop_state_to_string(state);
+                if (effective != loop_status) {
+                    loop_status = effective;
+                    emit_properties_changed_simple(
+                        kPlayerInterface, "LoopStatus",
+                        Glib::Variant<Glib::ustring>::create(loop_status));
+                }
             } else if (property_name == "Volume") {
-                volume = std::clamp(
+                const double requested = std::clamp(
                     Glib::VariantBase::cast_dynamic<Glib::Variant<double>>(value).get(),
                     0.0, 1.0);
+                volume = requested;
                 if (volume_cb) volume_cb(volume);
-                // Do NOT emit PropertiesChanged here - backend will emit.
+                if (volume != requested) {
+                    emit_properties_changed_simple(
+                        kPlayerInterface, "Volume",
+                        Glib::Variant<double>::create(volume));
+                }
             } else {
                 return false;
             }

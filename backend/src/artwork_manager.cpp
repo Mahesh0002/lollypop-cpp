@@ -62,6 +62,7 @@ void ArtworkManager::shutdown() {
         std::priority_queue<QueuedRequest> empty;
         std::swap(queue_, empty);
         extract_fn_ = nullptr;
+        queued_keys_.clear();
     }
     {
         std::lock_guard<std::mutex> lock(in_flight_mutex_);
@@ -91,14 +92,26 @@ bool ArtworkManager::request_artwork(const ArtworkRequest& request,
     // Lock ordering: always take in_flight_mutex_ before queue_mutex_.
     {
         std::lock_guard<std::mutex> lock(in_flight_mutex_);
-        auto it = in_flight_.find(request.key);
-        if (it != in_flight_.end()) {
-            // Already in flight: remember this callback too so every
-            // requester is notified when extraction completes.
-            pending_callbacks_[request.key].push_back(std::move(cb));
+        // Look up the cache under the same lock used to coalesce requests, so
+        // a worker that just published an entry cannot race us into queuing a
+        // duplicate extraction.
+        CacheManagerEntry entry;
+        if (cache_ && cache_->get(request.key, entry)) {
+            if (cb) cb(request.key, entry.file_path);
             return true;
         }
-        // Mark in flight and store the first callback.
+        if (in_flight_.count(request.key) == 0) {
+            std::lock_guard<std::mutex> queue_lock(queue_mutex_);
+            if (queued_keys_.count(request.key) != 0) {
+                // Still waiting in the priority queue: coalesce instead of
+                // pushing a second copy of the same key.
+                in_flight_.insert(request.key);
+                pending_callbacks_[request.key].push_back(std::move(cb));
+                return true;
+            }
+            queued_keys_.insert(request.key);
+        }
+        // Mark in flight and remember every requester's callback.
         in_flight_.insert(request.key);
         pending_callbacks_[request.key].push_back(std::move(cb));
     }
@@ -259,6 +272,7 @@ void ArtworkManager::worker_loop() {
             if (queue_.empty()) continue;
             queued = std::move(queue_.top());
             queue_.pop();
+            queued_keys_.erase(queued.request.key);
         }
         process_request(queued);
     }
