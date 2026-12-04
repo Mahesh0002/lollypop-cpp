@@ -474,6 +474,18 @@ void FullscreenPlayer::toggle_queue_panel() {
                                  !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(queue_toggle_)));
 }
 
+bool FullscreenPlayer::close_active_panel() {
+    if (lyrics_visible_ && lyrics_toggle_) {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(lyrics_toggle_), FALSE);
+        return true;
+    }
+    if (queue_visible_ && queue_toggle_) {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(queue_toggle_), FALSE);
+        return true;
+    }
+    return false;
+}
+
 void FullscreenPlayer::apply_layout() {
     if (!root_ || !player_panel_) return;
     const int width = gtk_widget_get_width(root_);
@@ -628,6 +640,11 @@ void FullscreenPlayer::on_lyrics_toggled(GtkToggleButton* button,
     }
     self->set_panel_visible(visible || self->queue_visible_);
     if (self->root_) gtk_widget_queue_resize(self->root_);
+    if (visible) {
+        self->focus_panel(true);
+    } else {
+        gtk_widget_grab_focus(GTK_WIDGET(button));
+    }
 
     gtk_widget_set_tooltip_text(GTK_WIDGET(button),
                                 visible ? "Hide lyrics" : "Lyrics");
@@ -657,11 +674,43 @@ void FullscreenPlayer::on_queue_toggled(GtkToggleButton* button,
     }
     self->set_panel_visible(visible || self->lyrics_visible_);
     if (self->root_) gtk_widget_queue_resize(self->root_);
+    if (visible) {
+        self->focus_panel(false);
+    } else {
+        gtk_widget_grab_focus(GTK_WIDGET(button));
+    }
 
     gtk_widget_set_tooltip_text(GTK_WIDGET(button),
                                 visible ? "Hide queue" : "Queue");
     accessibility::set_label(GTK_WIDGET(button),
                              visible ? "Hide queue" : "Show queue");
+}
+
+void FullscreenPlayer::focus_panel(bool lyrics) {
+    if (panel_focus_source_ != 0) {
+        g_source_remove(panel_focus_source_);
+        panel_focus_source_ = 0;
+    }
+    auto* task = new std::pair<FullscreenPlayer*, bool>(this, lyrics);
+    panel_focus_source_ = g_idle_add_full(
+        G_PRIORITY_DEFAULT_IDLE,
+        [](gpointer data) -> gboolean {
+            auto* pair = static_cast<std::pair<FullscreenPlayer*, bool>*>(data);
+            FullscreenPlayer* self = pair->first;
+            const bool want_lyrics = pair->second;
+            self->panel_focus_source_ = 0;
+            // The toggle may have flipped again before this idle ran.
+            if (want_lyrics && self->lyrics_visible_ && self->lyrics_panel_) {
+                self->lyrics_panel_->focus_panel();
+            } else if (!want_lyrics && self->queue_visible_ && self->queue_panel_) {
+                self->queue_panel_->focus_panel();
+            }
+            return G_SOURCE_REMOVE;
+        },
+        task,
+        [](gpointer data) {
+            delete static_cast<std::pair<FullscreenPlayer*, bool>*>(data);
+        });
 }
 
 void FullscreenPlayer::set_chrome_visible(bool visible) {

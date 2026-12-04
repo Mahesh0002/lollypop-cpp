@@ -39,6 +39,7 @@ public:
     void set_right_margin(int margin);
     void set_queue(const std::vector<std::string>& queue_track_ids);
     void scroll_to_current();
+    void focus_panel();
 
 private:
     MainWindow* main_window_ = nullptr;

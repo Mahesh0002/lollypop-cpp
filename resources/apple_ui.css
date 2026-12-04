@@ -660,6 +660,13 @@ button {
     border-radius: 12px;
 }
 
+/* Keyboard focus on a side panel stays on the surface, not a single row. */
+.fullscreen-lyrics-frame:focus-within,
+.fullscreen-queue-frame:focus-within {
+    outline: 2px solid var(--border-focus, rgba(255,255,255,0.55));
+    outline-offset: -2px;
+}
+
 /* Same synced karaoke rows as the right panel, scaled for fullscreen. */
 .fullscreen-player .synced-lyrics-view,
 .fullscreen-player .lyrics-scroller,

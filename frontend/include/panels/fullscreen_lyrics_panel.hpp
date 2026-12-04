@@ -41,6 +41,7 @@ public:
     void set_visible(bool visible);
     void set_width(int width);
     void set_right_margin(int margin);
+    void focus_panel();
 
     void request_lyrics_for_track(const std::string& track_id);
     void set_position(int position_ms, int duration_ms);

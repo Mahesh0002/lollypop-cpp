@@ -570,6 +570,10 @@ gboolean MainWindow::on_key_pressed(GtkEventControllerKey*, guint keyval,
                                     guint, GdkModifierType state, gpointer user_data) {
     auto* self = static_cast<MainWindow*>(user_data);
     if (keyval == GDK_KEY_Escape && self->fullscreen_player_visible_) {
+        if (self->fullscreen_player_ &&
+            self->fullscreen_player_->close_active_panel()) {
+            return TRUE;
+        }
         self->hide_fullscreen_player();
         return TRUE;
     }

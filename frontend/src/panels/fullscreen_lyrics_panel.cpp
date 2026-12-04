@@ -32,6 +32,7 @@ FullscreenLyricsPanel::FullscreenLyricsPanel(ILyricsService* lyrics_service)
     gtk_widget_set_vexpand(frame_, TRUE);
     gtk_widget_set_size_request(frame_, 480, -1);
     gtk_widget_set_visible(frame_, TRUE);
+    gtk_widget_set_focusable(frame_, TRUE);
     last_width_ = 480;
     gtk_frame_set_child(GTK_FRAME(frame_), lyrics_view_->get_widget());
 
@@ -61,6 +62,10 @@ void FullscreenLyricsPanel::set_visible(bool visible) {
     if (revealer_) {
         gtk_revealer_set_reveal_child(GTK_REVEALER(revealer_), visible);
     }
+}
+
+void FullscreenLyricsPanel::focus_panel() {
+    if (frame_) gtk_widget_grab_focus(frame_);
 }
 
 void FullscreenLyricsPanel::set_width(int width) {

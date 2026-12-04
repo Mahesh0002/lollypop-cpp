@@ -55,6 +55,7 @@ FullscreenQueuePanel::FullscreenQueuePanel(MainWindow* main_window,
     gtk_widget_set_vexpand(frame_, TRUE);
     gtk_widget_set_size_request(frame_, 480, -1);
     gtk_widget_set_visible(frame_, TRUE);
+    gtk_widget_set_focusable(frame_, TRUE);
     last_width_ = 480;
 
     GtkWidget* frame_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -102,6 +103,10 @@ void FullscreenQueuePanel::set_visible(bool visible) {
     if (revealer_) {
         gtk_revealer_set_reveal_child(GTK_REVEALER(revealer_), visible);
     }
+}
+
+void FullscreenQueuePanel::focus_panel() {
+    if (frame_) gtk_widget_grab_focus(frame_);
 }
 
 void FullscreenQueuePanel::set_width(int width) {

@@ -62,6 +62,8 @@ public:
     void set_queue(const std::vector<std::string>& queue_track_ids);
     void toggle_lyrics_panel();
     void toggle_queue_panel();
+    // Returns true when an open side panel was closed (Escape consumed).
+    bool close_active_panel();
 
 private:
     MainWindow* main_window_;
@@ -103,6 +105,7 @@ private:
     gint64 panel_anim_start_ = 0;
     guint panel_anim_source_ = 0;
     guint chrome_hide_source_ = 0;
+    guint panel_focus_source_ = 0;
 
     int last_width_ = 0;
     int last_height_ = 0;
@@ -115,6 +118,7 @@ private:
     void create_queue();
     void create_lyrics();
     void set_panel_visible(bool visible);
+    void focus_panel(bool lyrics);
     void apply_layout();
     void update_backdrop(const std::string& artwork_path);
     void set_chrome_visible(bool visible);
