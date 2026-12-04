@@ -423,14 +423,21 @@ void MainWindow::connect_backend() {
         TrackRow::update_playing_state(backend->get_current_track().id, playing);
     });
 
-    // Playback modes → keep the fullscreen options menu in sync.
+    // Playback modes → keep every transport panel in sync. Repeat and
+    // repeat-one are mutually exclusive in the backend, so a change to one
+    // must clear the other in all panels, not just the fullscreen player.
     backend->add_shuffle_changed_callback([this](bool enabled) {
+        right_now_playing_->set_shuffle(enabled);
+        bottom_playback_->set_shuffle(enabled);
         fullscreen_player_->set_shuffle(enabled);
     });
     backend->add_repeat_changed_callback([this](bool enabled) {
+        right_now_playing_->set_repeat(enabled);
         fullscreen_player_->set_repeat(enabled);
     });
     backend->add_repeat_one_changed_callback([this](bool enabled) {
+        right_now_playing_->set_loop(enabled);
+        bottom_playback_->set_loop(enabled);
         fullscreen_player_->set_repeat_one(enabled);
     });
 
@@ -560,11 +567,23 @@ void MainWindow::toggle_fullscreen_player() {
 }
 
 gboolean MainWindow::on_key_pressed(GtkEventControllerKey*, guint keyval,
-                                    guint, GdkModifierType, gpointer user_data) {
+                                    guint, GdkModifierType state, gpointer user_data) {
     auto* self = static_cast<MainWindow*>(user_data);
     if (keyval == GDK_KEY_Escape && self->fullscreen_player_visible_) {
         self->hide_fullscreen_player();
         return TRUE;
+    }
+    if (self->fullscreen_player_visible_) {
+        IPlayerService* backend = self->get_backend();
+        if ((keyval == GDK_KEY_space || keyval == GDK_KEY_K || keyval == GDK_KEY_k) && backend) {
+            backend->toggle_play_pause();
+            return TRUE;
+        }
+        if ((keyval == GDK_KEY_f || keyval == GDK_KEY_F || keyval == GDK_KEY_F11)) {
+            self->hide_fullscreen_player();
+            return TRUE;
+        }
+        (void)state;
     }
     return FALSE;
 }
