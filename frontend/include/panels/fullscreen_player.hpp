@@ -67,6 +67,9 @@ private:
     ILibraryService* library_service_;
 
     GtkWidget* root_;
+    GtkWidget* content_box_;
+    GtkWidget* backdrop_picture_;
+    GtkWidget* backdrop_scrim_;
     GtkWidget* queue_toggle_;
     GtkWidget* lyrics_toggle_;
     GtkWidget* panel_divider_;
@@ -109,6 +112,7 @@ private:
     void create_lyrics();
     void set_panel_visible(bool visible);
     void apply_layout();
+    void update_backdrop(const std::string& artwork_path);
 
     static gboolean on_panel_animation_tick(GtkWidget* widget,
                                             GdkFrameClock* clock,

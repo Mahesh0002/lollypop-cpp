@@ -419,13 +419,30 @@ button {
 .fullscreen-player {
     --fs-bg: var(--n-700);
     --fs-text: var(--n-100);
-    --fs-secondary: rgba(255, 255, 255, 0.66);
+    --fs-secondary: rgba(255, 255, 255, 0.72);
     --fs-line: rgba(255, 255, 255, 0.22);
     --fs-hover: rgba(255, 255, 255, 0.10);
     --fs-active: rgba(255, 255, 255, 0.16);
 
     background-color: var(--fs-bg);
     color: var(--fs-text);
+}
+
+.fullscreen-backdrop {
+    opacity: 0.38;
+}
+
+.fullscreen-backdrop-scrim {
+    background-image: linear-gradient(
+        180deg,
+        rgba(18, 18, 22, 0.34) 0%,
+        rgba(18, 18, 22, 0.58) 45%,
+        rgba(18, 18, 22, 0.78) 100%
+    );
+}
+
+.fullscreen-content-shell {
+    background-color: transparent;
 }
 
 .fullscreen-top-bar {

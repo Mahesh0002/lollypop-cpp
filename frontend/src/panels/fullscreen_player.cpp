@@ -19,11 +19,13 @@
 #include "util/safe_gtk.hpp"
 
 #include <gtk/gtk.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 
 #include <algorithm>
 #include <cmath>
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace lollypop {
 namespace {
@@ -62,6 +64,9 @@ FullscreenPlayer::FullscreenPlayer(MainWindow* main_window,
       lyrics_service_(lyrics_service),
       library_service_(library_service),
       root_(nullptr),
+      content_box_(nullptr),
+      backdrop_picture_(nullptr),
+      backdrop_scrim_(nullptr),
       queue_toggle_(nullptr),
       lyrics_toggle_(nullptr),
       panel_divider_(nullptr),
@@ -76,16 +81,41 @@ FullscreenPlayer::FullscreenPlayer(MainWindow* main_window,
 FullscreenPlayer::~FullscreenPlayer() = default;
 
 void FullscreenPlayer::setup_ui() {
-    root_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    root_ = gtk_overlay_new();
     gtk_widget_add_css_class(root_, "fullscreen-player");
     gtk_widget_set_hexpand(root_, TRUE);
     gtk_widget_set_vexpand(root_, TRUE);
     gtk_widget_set_visible(root_, TRUE);
 
+    backdrop_picture_ = gtk_picture_new();
+    gtk_widget_add_css_class(backdrop_picture_, "fullscreen-backdrop");
+    gtk_picture_set_content_fit(GTK_PICTURE(backdrop_picture_), GTK_CONTENT_FIT_COVER);
+    gtk_picture_set_can_shrink(GTK_PICTURE(backdrop_picture_), TRUE);
+    gtk_widget_set_hexpand(backdrop_picture_, TRUE);
+    gtk_widget_set_vexpand(backdrop_picture_, TRUE);
+    gtk_widget_set_can_target(backdrop_picture_, FALSE);
+    gtk_widget_set_visible(backdrop_picture_, FALSE);
+    gtk_overlay_set_child(GTK_OVERLAY(root_), backdrop_picture_);
+
+    backdrop_scrim_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(backdrop_scrim_, "fullscreen-backdrop-scrim");
+    gtk_widget_set_hexpand(backdrop_scrim_, TRUE);
+    gtk_widget_set_vexpand(backdrop_scrim_, TRUE);
+    gtk_widget_set_can_target(backdrop_scrim_, FALSE);
+    gtk_widget_set_visible(backdrop_scrim_, TRUE);
+    gtk_overlay_add_overlay(GTK_OVERLAY(root_), backdrop_scrim_);
+
+    content_box_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(content_box_, "fullscreen-content-shell");
+    gtk_widget_set_hexpand(content_box_, TRUE);
+    gtk_widget_set_vexpand(content_box_, TRUE);
+    gtk_widget_set_visible(content_box_, TRUE);
+    gtk_overlay_add_overlay(GTK_OVERLAY(root_), content_box_);
+
     create_top_bar();
 
     player_panel_ = std::make_unique<FullscreenPlayerPanel>();
-    safe_box_append(GTK_BOX(root_), player_panel_->get_widget());
+    safe_box_append(GTK_BOX(content_box_), player_panel_->get_widget());
 
     player_panel_->set_play_callback([this]() {
         if (!main_window_) return;
@@ -157,7 +187,7 @@ void FullscreenPlayer::create_top_bar() {
     });
     safe_box_append(GTK_BOX(top_bar), close_button_->get_widget());
 
-    safe_box_append(GTK_BOX(root_), top_bar);
+    safe_box_append(GTK_BOX(content_box_), top_bar);
 }
 
 void FullscreenPlayer::create_divider() {
@@ -306,6 +336,32 @@ void FullscreenPlayer::update_track_info(const std::string& title,
     if (player_panel_) {
         player_panel_->set_track_info(title, artist, album, artwork_path);
     }
+    update_backdrop(artwork_path);
+}
+
+void FullscreenPlayer::update_backdrop(const std::string& artwork_path) {
+    if (!backdrop_picture_) return;
+    if (artwork_path.empty()) {
+        gtk_picture_set_paintable(GTK_PICTURE(backdrop_picture_), nullptr);
+        gtk_widget_set_visible(backdrop_picture_, FALSE);
+        return;
+    }
+
+    GError* error = nullptr;
+    GdkPixbuf* pixbuf = gdk_pixbuf_new_from_file_at_scale(
+        artwork_path.c_str(), 1280, 720, FALSE, &error);
+    if (!pixbuf) {
+        if (error) g_error_free(error);
+        gtk_picture_set_paintable(GTK_PICTURE(backdrop_picture_), nullptr);
+        gtk_widget_set_visible(backdrop_picture_, FALSE);
+        return;
+    }
+
+    GdkTexture* texture = gdk_texture_new_for_pixbuf(pixbuf);
+    g_object_unref(pixbuf);
+    gtk_picture_set_paintable(GTK_PICTURE(backdrop_picture_), GDK_PAINTABLE(texture));
+    g_object_unref(texture);
+    gtk_widget_set_visible(backdrop_picture_, TRUE);
 }
 
 void FullscreenPlayer::update_playback_position(double position,
