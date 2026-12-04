@@ -640,11 +640,24 @@ button {
     color: var(--fs-text);
 }
 
+.fullscreen-queue-header {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: rgba(255,255,255,0.62);
+}
+
 .fullscreen-queue-row .track-row-artist,
 .fullscreen-queue-row .track-row-like-button,
 .fullscreen-queue-empty .queue-empty-title,
 .fullscreen-queue-empty .queue-empty-description {
     color: var(--fs-secondary);
+}
+
+.fullscreen-queue-current {
+    background-color: rgba(255,255,255,0.10);
+    border-radius: 12px;
 }
 
 /* Same synced karaoke rows as the right panel, scaled for fullscreen. */

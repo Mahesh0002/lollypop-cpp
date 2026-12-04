@@ -56,13 +56,28 @@ FullscreenQueuePanel::FullscreenQueuePanel(MainWindow* main_window,
     gtk_widget_set_visible(frame_, TRUE);
     last_width_ = 480;
 
+    GtkWidget* frame_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_hexpand(frame_box, TRUE);
+    gtk_widget_set_vexpand(frame_box, TRUE);
+    gtk_widget_set_visible(frame_box, TRUE);
+
+    GtkWidget* header = gtk_label_new("Up Next");
+    gtk_widget_add_css_class(header, "fullscreen-queue-header");
+    gtk_label_set_xalign(GTK_LABEL(header), 0.0);
+    gtk_widget_set_margin_start(header, 16);
+    gtk_widget_set_margin_top(header, 14);
+    gtk_widget_set_margin_bottom(header, 8);
+    gtk_widget_set_visible(header, TRUE);
+    safe_box_append(GTK_BOX(frame_box), header);
+
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(queue_view_),
                                     GTK_SELECTION_NONE);
     gtk_widget_add_css_class(queue_view_, "fullscreen-queue-list");
     gtk_widget_set_hexpand(queue_view_, TRUE);
     gtk_widget_set_vexpand(queue_view_, TRUE);
     gtk_widget_set_visible(queue_view_, TRUE);
-    gtk_frame_set_child(GTK_FRAME(frame_), create_queue_scroller(queue_view_));
+    safe_box_append(GTK_BOX(frame_box), create_queue_scroller(queue_view_));
+    gtk_frame_set_child(GTK_FRAME(frame_), frame_box);
 
     gtk_widget_add_css_class(revealer_, "fullscreen-queue");
     gtk_revealer_set_transition_type(
@@ -143,6 +158,8 @@ void FullscreenQueuePanel::set_queue(
         }
     }
 
+    std::string current_id;
+    if (main_window_) if (IPlayerService* backend = main_window_->get_backend()) current_id = backend->get_current_track().id;
     queue_rows_.reserve(queue_track_ids.size());
     for (size_t i = 0; i < queue_track_ids.size(); ++i) {
         Track track;
@@ -162,6 +179,7 @@ void FullscreenQueuePanel::set_queue(
                             .show_duration = false,
                             .enable_queue_actions = true,
                             .stack_title_artist = true});
+        if (!current_id.empty() && track_id == current_id) gtk_widget_add_css_class(row->get_widget(), "fullscreen-queue-current");
 
         row->set_play_callback([this, track_id](const Track&) {
             schedule_action([this, track_id]() {
