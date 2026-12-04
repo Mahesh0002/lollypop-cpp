@@ -76,9 +76,26 @@ FullscreenPlayer::FullscreenPlayer(MainWindow* main_window,
       volume_adjustment_(nullptr) {
     setup_ui();
     gtk_widget_add_tick_callback(root_, on_allocation_tick, this, nullptr);
+    GtkEventController* motion = gtk_event_controller_motion_new();
+    g_signal_connect(motion, "motion", G_CALLBACK(on_motion), this);
+    gtk_widget_add_controller(root_, motion);
+    GtkEventController* key = gtk_event_controller_key_new();
+    g_signal_connect(key, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint, guint, GdkModifierType, gpointer data) -> gboolean {
+        auto* self = static_cast<FullscreenPlayer*>(data);
+        self->set_chrome_visible(true);
+        self->schedule_chrome_hide();
+        return FALSE;
+    }), this);
+    gtk_widget_add_controller(root_, key);
+    schedule_chrome_hide();
 }
 
-FullscreenPlayer::~FullscreenPlayer() = default;
+FullscreenPlayer::~FullscreenPlayer() {
+    if (chrome_hide_source_ != 0) {
+        g_source_remove(chrome_hide_source_);
+        chrome_hide_source_ = 0;
+    }
+}
 
 void FullscreenPlayer::setup_ui() {
     root_ = gtk_overlay_new();
@@ -168,6 +185,7 @@ void FullscreenPlayer::setup_ui() {
 void FullscreenPlayer::create_top_bar() {
     GtkWidget* top_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_add_css_class(top_bar, "fullscreen-top-bar");
+    gtk_widget_add_css_class(top_bar, "fullscreen-chrome");
     gtk_widget_set_hexpand(top_bar, TRUE);
     gtk_widget_set_halign(top_bar, GTK_ALIGN_FILL);
     gtk_widget_set_valign(top_bar, GTK_ALIGN_START);
@@ -224,6 +242,7 @@ void FullscreenPlayer::create_queue() {
     safe_button_set_child(GTK_BUTTON(queue_toggle_), queue_icon);
     g_signal_connect(queue_toggle_, "toggled",
                      G_CALLBACK(on_queue_toggled), this);
+    gtk_widget_add_css_class(queue_toggle_, "fullscreen-chrome");
     // Row order: queue, shuffle, repeat all, repeat one, play, lyrics.
     gtk_box_prepend(GTK_BOX(player_panel_->get_controls_row()), queue_toggle_);
 }
@@ -264,6 +283,7 @@ void FullscreenPlayer::create_lyrics() {
     safe_button_set_child(GTK_BUTTON(lyrics_toggle_), lyrics_icon);
     g_signal_connect(lyrics_toggle_, "toggled",
                      G_CALLBACK(on_lyrics_toggled), this);
+    gtk_widget_add_css_class(lyrics_toggle_, "fullscreen-chrome");
     safe_box_append(GTK_BOX(player_panel_->get_controls_row()), lyrics_toggle_);
 }
 
@@ -609,3 +629,51 @@ void FullscreenPlayer::on_queue_toggled(GtkToggleButton* button,
 }
 
 } // namespace lollypop
+
+void FullscreenPlayer::set_chrome_visible(bool visible) {
+    if (chrome_visible_ == visible) return;
+    chrome_visible_ = visible;
+    const double opacity = visible ? 1.0 : 0.0;
+    GtkWidget* widgets[] = {root_};
+    (void)widgets;
+    // Apply to known chrome containers by class lookup from content.
+    auto apply = [opacity](GtkWidget* w) {
+        if (!w) return;
+        gtk_widget_set_opacity(w, opacity);
+        gtk_widget_set_can_target(w, opacity > 0.5);
+    };
+    // top bar is first child of content_box_
+    if (content_box_) {
+        GtkWidget* child = gtk_widget_get_first_child(content_box_);
+        if (child) apply(child); // top bar
+    }
+    if (player_panel_) {
+        GtkWidget* center = player_panel_->get_player_box();
+        if (center) {
+            for (GtkWidget* c = gtk_widget_get_first_child(center); c; c = gtk_widget_get_next_sibling(c)) {
+                if (gtk_widget_has_css_class(c, "fullscreen-chrome")) apply(c);
+            }
+        }
+    }
+}
+
+void FullscreenPlayer::schedule_chrome_hide() {
+    if (chrome_hide_source_ != 0) {
+        g_source_remove(chrome_hide_source_);
+        chrome_hide_source_ = 0;
+    }
+    chrome_hide_source_ = g_timeout_add(3000, on_chrome_hide_timeout, this);
+}
+
+void FullscreenPlayer::on_motion(GtkEventControllerMotion*, double, double, gpointer user_data) {
+    auto* self = static_cast<FullscreenPlayer*>(user_data);
+    self->set_chrome_visible(true);
+    self->schedule_chrome_hide();
+}
+
+gboolean FullscreenPlayer::on_chrome_hide_timeout(gpointer user_data) {
+    auto* self = static_cast<FullscreenPlayer*>(user_data);
+    self->chrome_hide_source_ = 0;
+    self->set_chrome_visible(false);
+    return G_SOURCE_REMOVE;
+}

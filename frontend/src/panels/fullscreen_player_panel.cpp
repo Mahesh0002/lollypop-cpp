@@ -106,6 +106,7 @@ void FullscreenPlayerPanel::create_track_info() {
 void FullscreenPlayerPanel::create_progress() {
     GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
     gtk_widget_add_css_class(row, "fullscreen-progress-row");
+    gtk_widget_add_css_class(row, "fullscreen-chrome");
     gtk_widget_set_hexpand(row, TRUE);
     gtk_widget_set_halign(row, GTK_ALIGN_FILL);
     gtk_widget_set_valign(row, GTK_ALIGN_CENTER);
@@ -145,6 +146,7 @@ void FullscreenPlayerPanel::create_controls() {
     GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
     controls_row_ = row;
     gtk_widget_add_css_class(row, "fullscreen-controls");
+    gtk_widget_add_css_class(row, "fullscreen-chrome");
     gtk_box_set_homogeneous(GTK_BOX(row), TRUE);
     gtk_widget_set_hexpand(row, TRUE);
     gtk_widget_set_halign(row, GTK_ALIGN_FILL);

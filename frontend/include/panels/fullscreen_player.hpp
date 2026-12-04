@@ -92,6 +92,7 @@ private:
     bool queue_visible_ = false;
     bool lyrics_visible_ = false;
     bool panel_visible_ = false;
+    bool chrome_visible_ = true;
 
     // One slide animation drives the player for whichever side panel is open.
     double panel_reveal_ = 0.0;
@@ -99,6 +100,7 @@ private:
     double panel_reveal_target_ = 0.0;
     gint64 panel_anim_start_ = 0;
     guint panel_anim_source_ = 0;
+    guint chrome_hide_source_ = 0;
 
     int last_width_ = 0;
     int last_height_ = 0;
@@ -113,6 +115,10 @@ private:
     void set_panel_visible(bool visible);
     void apply_layout();
     void update_backdrop(const std::string& artwork_path);
+    void set_chrome_visible(bool visible);
+    void schedule_chrome_hide();
+    static void on_motion(GtkEventControllerMotion*, double, double, gpointer user_data);
+    static gboolean on_chrome_hide_timeout(gpointer user_data);
 
     static gboolean on_panel_animation_tick(GtkWidget* widget,
                                             GdkFrameClock* clock,
