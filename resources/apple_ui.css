@@ -669,22 +669,26 @@ button {
 
 .fullscreen-player .lyrics-row.past,
 .fullscreen-player .lyrics-row.future {
-    color: var(--fs-secondary);
+    color: rgba(255,255,255,0.46);
     padding-top: 14px;
     padding-bottom: 14px;
 }
 
 .fullscreen-player .lyrics-row.active {
     color: var(--fs-text);
+    background-color: rgba(255,255,255,0.06);
+    border-radius: 14px;
 }
 
 .fullscreen-player .lyrics-row.active .lyrics-line {
     color: var(--fs-text);
-    font-size: var(--font-title1);
+    font-size: 34px;
+    font-weight: 700;
 }
 
 .fullscreen-player .lyrics-message {
-    color: var(--fs-secondary);
-    font-size: var(--font-ui-medium);
+    color: rgba(255,255,255,0.72);
+    font-size: var(--font-title3);
+    padding: 24px;
 }
 

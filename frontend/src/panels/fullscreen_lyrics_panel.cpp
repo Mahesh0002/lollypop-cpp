@@ -94,7 +94,7 @@ void FullscreenLyricsPanel::request_lyrics_for_track(
             if (!lyrics_view_) return;
 
             if (lrc_text.empty()) {
-                lyrics_view_->set_message("No lyrics available.");
+                lyrics_view_->set_message("No synced lyrics available for this track.");
                 return;
             }
             if (lrc_text.find('[') != std::string::npos &&
