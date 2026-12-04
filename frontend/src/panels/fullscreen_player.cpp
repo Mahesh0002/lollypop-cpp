@@ -628,24 +628,18 @@ void FullscreenPlayer::on_queue_toggled(GtkToggleButton* button,
                              visible ? "Hide queue" : "Show queue");
 }
 
-} // namespace lollypop
-
 void FullscreenPlayer::set_chrome_visible(bool visible) {
     if (chrome_visible_ == visible) return;
     chrome_visible_ = visible;
     const double opacity = visible ? 1.0 : 0.0;
-    GtkWidget* widgets[] = {root_};
-    (void)widgets;
-    // Apply to known chrome containers by class lookup from content.
     auto apply = [opacity](GtkWidget* w) {
         if (!w) return;
         gtk_widget_set_opacity(w, opacity);
         gtk_widget_set_can_target(w, opacity > 0.5);
     };
-    // top bar is first child of content_box_
     if (content_box_) {
         GtkWidget* child = gtk_widget_get_first_child(content_box_);
-        if (child) apply(child); // top bar
+        if (child) apply(child);
     }
     if (player_panel_) {
         GtkWidget* center = player_panel_->get_player_box();
@@ -677,3 +671,5 @@ gboolean FullscreenPlayer::on_chrome_hide_timeout(gpointer user_data) {
     self->set_chrome_visible(false);
     return G_SOURCE_REMOVE;
 }
+
+} // namespace lollypop
