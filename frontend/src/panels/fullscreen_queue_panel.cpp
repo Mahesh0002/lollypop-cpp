@@ -13,6 +13,7 @@
 #include "util/safe_gtk.hpp"
 
 #include <gtk/gtk.h>
+#include <graphene.h>
 
 #include <cstring>
 #include <map>
@@ -76,7 +77,8 @@ FullscreenQueuePanel::FullscreenQueuePanel(MainWindow* main_window,
     gtk_widget_set_hexpand(queue_view_, TRUE);
     gtk_widget_set_vexpand(queue_view_, TRUE);
     gtk_widget_set_visible(queue_view_, TRUE);
-    safe_box_append(GTK_BOX(frame_box), create_queue_scroller(queue_view_));
+    scroller_ = create_queue_scroller(queue_view_);
+    safe_box_append(GTK_BOX(frame_box), scroller_);
     gtk_frame_set_child(GTK_FRAME(frame_), frame_box);
 
     gtk_widget_add_css_class(revealer_, "fullscreen-queue");
@@ -246,6 +248,28 @@ void FullscreenQueuePanel::set_queue(
         gtk_widget_set_hexpand(row_widget, TRUE);
         safe_list_box_append(GTK_LIST_BOX(queue_view_), row_widget);
         queue_rows_.push_back(std::move(row));
+    }
+    scroll_to_current();
+}
+
+void FullscreenQueuePanel::scroll_to_current() {
+    if (!scroller_ || !queue_view_) return;
+    for (GtkWidget* child = gtk_widget_get_first_child(queue_view_); child; child = gtk_widget_get_next_sibling(child)) {
+        if (!gtk_widget_has_css_class(child, "fullscreen-queue-current")) continue;
+        GtkWidget* row = child;
+        g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, [](gpointer data) -> gboolean {
+            auto* pair = static_cast<std::pair<GtkScrolledWindow*, GtkWidget*>*>(data);
+            GtkScrolledWindow* sw = pair->first; GtkWidget* rw = pair->second;
+            if (sw && rw) {
+                graphene_rect_t b;
+                if (gtk_widget_compute_bounds(rw, GTK_WIDGET(sw), &b)) {
+                    GtkAdjustment* adj = gtk_scrolled_window_get_vadjustment(sw);
+                    gtk_adjustment_set_value(adj, std::max(0.0, static_cast<double>(b.origin.y) - 60.0));
+                }
+            }
+            delete pair; return G_SOURCE_REMOVE;
+        }, new std::pair<GtkScrolledWindow*, GtkWidget*>(GTK_SCROLLED_WINDOW(scroller_), row), nullptr);
+        break;
     }
 }
 

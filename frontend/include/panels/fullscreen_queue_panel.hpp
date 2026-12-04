@@ -38,6 +38,7 @@ public:
     void set_width(int width);
     void set_right_margin(int margin);
     void set_queue(const std::vector<std::string>& queue_track_ids);
+    void scroll_to_current();
 
 private:
     MainWindow* main_window_ = nullptr;
@@ -45,6 +46,7 @@ private:
     GtkWidget* revealer_ = nullptr;
     GtkWidget* frame_ = nullptr;
     GtkWidget* queue_view_ = nullptr;
+    GtkWidget* scroller_ = nullptr;
 
     // Row callbacks outlive a click; keep the panel alive until idle actions
     // have run and guard against callbacks arriving after destruction.
