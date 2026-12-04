@@ -38,6 +38,7 @@ public:
     void set_progress(double fraction);
     void set_playing(bool playing);
     void set_can_seek(bool can_seek);
+    void set_buffering(bool buffering);
 
     /// Optional accent override. When unset, the Cairo draw reads the live
     /// --accent-color from the widget's CSS `color` (the runtime ramp).
@@ -90,6 +91,7 @@ private:
     bool playing_ = false;
     bool seeking_ = false;
     bool can_seek_ = false;
+    bool buffering_ = false;
     bool updating_ = false;
     bool has_accent_override_ = false;
     bool has_scheme_override_ = false;

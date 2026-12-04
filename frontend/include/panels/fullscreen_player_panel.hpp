@@ -68,6 +68,7 @@ public:
                                double duration,
                                bool can_seek);
     void set_playing(bool playing);
+    void set_buffering(bool buffering);
     void set_shuffle(bool enabled);
     void set_repeat(bool enabled);
     void set_repeat_one(bool enabled);

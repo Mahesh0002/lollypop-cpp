@@ -113,6 +113,7 @@ void MainWindow::disconnect_backend() {
     backend->set_position_changed_callback(nullptr);
     backend->set_visualization_changed_callback(nullptr);
     backend->set_playback_state_changed_callback(nullptr);
+    backend->set_buffering_changed_callback(nullptr);
     backend->set_queue_changed_callback(nullptr);
 
     if (auto* library_service =
@@ -422,6 +423,11 @@ void MainWindow::connect_backend() {
     backend->add_playback_state_changed_callback([backend](bool playing) {
         TrackRow::update_playing_state(backend->get_current_track().id, playing);
     });
+    backend->add_buffering_changed_callback([this](bool buffering) {
+        bottom_playback_->set_buffering(buffering);
+        right_now_playing_->set_buffering(buffering);
+        fullscreen_player_->set_buffering(buffering);
+    });
 
     // Playback modes → keep every transport panel in sync. Repeat and
     // repeat-one are mutually exclusive in the backend, so a change to one
@@ -473,6 +479,9 @@ void MainWindow::connect_backend() {
     bottom_playback_->set_playing(backend->is_playing());
     right_now_playing_->set_playing(backend->is_playing());
     fullscreen_player_->set_playing(backend->is_playing());
+    bottom_playback_->set_buffering(backend->is_buffering());
+    right_now_playing_->set_buffering(backend->is_buffering());
+    fullscreen_player_->set_buffering(backend->is_buffering());
     TrackRow::update_playing_state(backend->get_current_track().id,
                                    backend->is_playing());
     right_now_playing_->set_queue(backend->get_queue());

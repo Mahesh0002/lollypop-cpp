@@ -433,6 +433,10 @@ void FullscreenPlayer::set_playing(bool playing) {
     if (player_panel_) player_panel_->set_playing(playing);
 }
 
+void FullscreenPlayer::set_buffering(bool buffering) {
+    if (player_panel_) player_panel_->set_buffering(buffering);
+}
+
 void FullscreenPlayer::set_volume(double volume) {
     if (!volume_adjustment_) return;
     updating_controls_ = true;

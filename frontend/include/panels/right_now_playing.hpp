@@ -49,6 +49,7 @@ public:
                            const std::string& artwork_path);
     void update_playback_position(double position, double duration);
     void set_playing(bool playing);
+    void set_buffering(bool buffering);
     void set_queue(const std::vector<std::string>& queue_track_ids);
     void set_lyrics(const std::string& lyrics);
     void set_shuffle(bool enabled);

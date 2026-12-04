@@ -269,6 +269,10 @@ void BottomPlayback::set_playing(bool playing) {
     progress_wave_->set_playing(playing);
 }
 
+void BottomPlayback::set_buffering(bool buffering) {
+    if (progress_wave_) progress_wave_->set_buffering(buffering);
+}
+
 void BottomPlayback::set_controls_sensitive(bool sensitive) {
     gtk_widget_set_sensitive(prev_button_, sensitive);
     gtk_widget_set_sensitive(next_button_, sensitive);

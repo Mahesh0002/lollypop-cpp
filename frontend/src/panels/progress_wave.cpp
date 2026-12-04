@@ -163,12 +163,23 @@ void ProgressWave::set_playing(bool playing) {
     playing_ = playing;
     if (playing_) {
         start_animation();
-    } else {
+    } else if (!buffering_) {
         stop_animation();
         if (wave_area_) {
             gtk_widget_queue_draw(wave_area_);
         }
     }
+}
+
+void ProgressWave::set_buffering(bool buffering) {
+    if (buffering_ == buffering) return;
+    buffering_ = buffering;
+    if (buffering_) {
+        start_animation();
+    } else if (!playing_) {
+        stop_animation();
+    }
+    if (wave_area_) gtk_widget_queue_draw(wave_area_);
 }
 
 void ProgressWave::set_accent_color(double r, double g, double b, double a) {
@@ -336,6 +347,24 @@ void ProgressWave::on_draw(GtkDrawingArea* area, cairo_t* cr, int width,
         cairo_set_source_rgba(cr, 0.47, 0.47, 0.50, 0.24);
     }
     cairo_fill(cr);
+
+    // Buffering: an indeterminate accent sweep over the idle track so progress
+    // reads as "waiting for data" instead of frozen or scrubbable.
+    if (self->buffering_) {
+        const double sweep_width = track_length * 0.24;
+        const double travel = track_length + sweep_width;
+        const double t = std::fmod(self->wave_phase_ * 0.06, 1.0);
+        const double sweep_x = track_left - sweep_width + t * travel;
+        cairo_save(cr);
+        cairo_rectangle(cr, track_left, 0.0, track_length, height);
+        cairo_clip(cr);
+        rounded_rect(cr, sweep_x, center_y - kTrackHeight / 2.0,
+                     sweep_width, kTrackHeight, kTrackRadius);
+        cairo_set_source_rgba(cr, accent_r, accent_g, accent_b, 0.50);
+        cairo_fill(cr);
+        cairo_restore(cr);
+        return;
+    }
 
     // 2. Wavy fill, clipped to the played fraction. The stroke is inset by
     // half a line width on each side so the round caps stay inside the clip.

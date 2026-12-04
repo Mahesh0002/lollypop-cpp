@@ -138,6 +138,11 @@ void PiPWindow::set_backend(IPlayerService* backend) {
         set_playing(playing);
     });
 
+    backend->add_buffering_changed_callback([this, alive](bool buffering) {
+        if (!*alive) return;
+        set_buffering(buffering);
+    });
+
     backend->add_queue_changed_callback(
         [this, alive](const std::vector<std::string>&) {
             if (!*alive) return;
@@ -159,6 +164,7 @@ void PiPWindow::sync_from_backend() {
     update_playback_position(backend_->get_position(),
                              backend_->get_duration());
     set_playing(backend_->is_playing());
+    set_buffering(backend_->is_buffering());
     sync_queue();
 }
 
@@ -272,6 +278,10 @@ void PiPWindow::set_playing(bool playing) {
         gtk_widget_set_tooltip_text(play_pause_button_.get(), label);
         accessibility::set_label(play_pause_button_.get(), label);
     }
+}
+
+void PiPWindow::set_buffering(bool buffering) {
+    if (progress_wave_) progress_wave_->set_buffering(buffering);
 }
 
 void PiPWindow::set_active_section(bool queue) {

@@ -230,6 +230,7 @@ public:
 
     // Capability queries
     bool can_seek() const;
+    bool is_buffering() const override;
 
     // Favorites / Likes
     void toggle_like(const std::string& track_id);
@@ -269,6 +270,9 @@ public:
     void add_playback_state_changed_callback(PlaybackStateChangedCallback cb) {
         playback_state_changed_callbacks_.push_back(std::move(cb));
     }
+    void add_buffering_changed_callback(BufferingChangedCallback cb) override {
+        buffering_changed_callbacks_.push_back(std::move(cb));
+    }
     void add_queue_changed_callback(QueueChangedCallback cb) {
         queue_changed_callbacks_.push_back(std::move(cb));
     }
@@ -300,6 +304,10 @@ public:
     void set_playback_state_changed_callback(PlaybackStateChangedCallback cb) override {
         playback_state_changed_callbacks_.clear();
         if (cb) playback_state_changed_callbacks_.push_back(std::move(cb));
+    }
+    void set_buffering_changed_callback(BufferingChangedCallback cb) override {
+        buffering_changed_callbacks_.clear();
+        if (cb) buffering_changed_callbacks_.push_back(std::move(cb));
     }
     void set_queue_changed_callback(QueueChangedCallback cb) override {
         queue_changed_callbacks_.clear();
@@ -371,6 +379,7 @@ private:
     std::vector<TrackChangedCallback> track_changed_callbacks_;
     std::vector<PositionChangedCallback> position_changed_callbacks_;
     std::vector<PlaybackStateChangedCallback> playback_state_changed_callbacks_;
+    std::vector<BufferingChangedCallback> buffering_changed_callbacks_;
     std::vector<QueueChangedCallback> queue_changed_callbacks_;
     std::vector<VisualizationCallback> visualization_callbacks_;
     std::vector<std::function<void()>> library_changed_callbacks_;
@@ -437,6 +446,7 @@ private:
     // AudioEngine and MPRISManager callbacks must NOT write to this directly;
     // they inform the controller, which updates playing_ through set_playing().
     bool playing_ = false;
+    bool buffering_ = false;
     // Guard against re-entrancy: set when BackendController itself changes
     // playing_ (via set_playing), so the MPRIS callback doesn't toggle it back.
     bool changing_playback_state_ = false;
@@ -462,6 +472,7 @@ private:
     static gboolean seek_debounce_timeout(gpointer data);
 
     void set_playing(bool playing);
+    void set_buffering(bool buffering);
 
     void schedule_deferred_initialization();
     void cancel_deferred_initialization();

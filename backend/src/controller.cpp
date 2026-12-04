@@ -704,6 +704,14 @@ void BackendController::set_playing(bool playing) {
     emit_playback_state_changed(playing);
 }
 
+void BackendController::set_buffering(bool buffering) {
+    if (buffering == buffering_) return;
+    buffering_ = buffering;
+    for (auto& cb : buffering_changed_callbacks_) {
+        if (cb) cb(buffering);
+    }
+}
+
 void BackendController::setup_audio_callbacks() {
     // Position updates flow to UI and MPRIS server.
     audio_engine_->set_position_callback([this](double position, double duration) {
@@ -722,6 +730,14 @@ void BackendController::setup_audio_callbacks() {
 
     // Playback state changes: only PlaybackController updates playing_.
     audio_engine_->set_state_callback([this](AudioEngine::PlaybackState state) {
+        // Buffering is orthogonal to playing/paused: surface it so the UI can
+        // show progress that is waiting on data, then clear it on the next
+        // real state.
+        if (state == AudioEngine::PlaybackState::Buffering) {
+            set_buffering(true);
+            return;
+        }
+        set_buffering(false);
         // Ignore transient states right after we just started playback;
         // the GStreamer pipeline may report Stopped while transitioning
         // to Playing, which would override our playing_=true.
@@ -2218,6 +2234,7 @@ void BackendController::pause() {
         pausing_ = true;
     }
     set_playing(false);
+    set_buffering(false);
     playback_source_manager_->pause();
     sync_mpris_capabilities();
 }
@@ -2225,6 +2242,7 @@ void BackendController::pause() {
 void BackendController::stop() {
     // Route through PlaybackSourceManager for source-aware behavior.
     playback_source_manager_->stop();
+    set_buffering(false);
 
     if (is_playback_source_internal()) {
         position_ = 0.0;
@@ -2526,6 +2544,10 @@ bool BackendController::get_repeat_one() const {
 bool BackendController::can_seek() const {
     if (!playback_source_manager_) return false;
     return playback_source_manager_->can_seek();
+}
+
+bool BackendController::is_buffering() const {
+    return buffering_;
 }
 
 void BackendController::toggle_like(const std::string& track_id) {

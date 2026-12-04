@@ -686,6 +686,12 @@ void RightNowPlaying::set_playing(bool playing) {
     }
 }
 
+void RightNowPlaying::set_buffering(bool buffering) {
+    if (progress_wave_) {
+        progress_wave_->set_buffering(buffering);
+    }
+}
+
 void RightNowPlaying::set_queue(
     const std::vector<std::string>& queue_track_ids) {
     populate_queue(queue_track_ids);

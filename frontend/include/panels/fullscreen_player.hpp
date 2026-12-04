@@ -54,6 +54,7 @@ public:
                            const std::string& artwork_path);
     void update_playback_position(double position, double duration);
     void set_playing(bool playing);
+    void set_buffering(bool buffering);
     void set_volume(double volume);
     void set_shuffle(bool enabled);
     void set_repeat(bool enabled);

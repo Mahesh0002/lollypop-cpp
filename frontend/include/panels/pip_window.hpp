@@ -108,6 +108,7 @@ private:
                            const std::string& artwork_path);
     void update_playback_position(double position, double duration);
     void set_playing(bool playing);
+    void set_buffering(bool buffering);
     void set_active_section(bool queue);
     void set_lyrics(const std::string& lyrics);
     void request_lyrics_for_track(const std::string& track_id);

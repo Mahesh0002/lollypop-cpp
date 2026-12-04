@@ -260,6 +260,10 @@ void FullscreenPlayerPanel::set_playing(bool playing) {
     if (progress_wave_) progress_wave_->set_playing(playing);
 }
 
+void FullscreenPlayerPanel::set_buffering(bool buffering) {
+    if (progress_wave_) progress_wave_->set_buffering(buffering);
+}
+
 void FullscreenPlayerPanel::set_shuffle(bool enabled) {
     if (!shuffle_button_) return;
     updating_controls_ = true;

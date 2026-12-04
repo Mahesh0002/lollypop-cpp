@@ -51,6 +51,7 @@ public:
 
     // Capability queries
     virtual bool can_seek() const = 0;
+    virtual bool is_buffering() const = 0;
 
     virtual void set_shuffle(bool enabled) = 0;
     virtual void set_repeat(bool enabled) = 0;          // repeat-all
@@ -68,6 +69,7 @@ public:
     using TrackChangedCallback = std::function<void(const Track&)>;
     using PositionChangedCallback = std::function<void(double position, double duration)>;
     using PlaybackStateChangedCallback = std::function<void(bool playing)>;
+    using BufferingChangedCallback = std::function<void(bool buffering)>;
     using QueueChangedCallback = std::function<void(const std::vector<std::string>&)>;
     using VisualizationCallback = std::function<void(const std::vector<float>&)>;
     using LibraryChangedCallback = std::function<void()>;
@@ -78,6 +80,7 @@ public:
     virtual void set_track_changed_callback(TrackChangedCallback cb) = 0;
     virtual void set_position_changed_callback(PositionChangedCallback cb) = 0;
     virtual void set_playback_state_changed_callback(PlaybackStateChangedCallback cb) = 0;
+    virtual void set_buffering_changed_callback(BufferingChangedCallback cb) = 0;
     virtual void set_queue_changed_callback(QueueChangedCallback cb) = 0;
     virtual void set_visualization_changed_callback(VisualizationCallback cb) = 0;
     virtual void set_library_changed_callback(LibraryChangedCallback cb) = 0;
@@ -87,6 +90,7 @@ public:
     virtual void add_track_changed_callback(TrackChangedCallback cb) = 0;
     virtual void add_position_changed_callback(PositionChangedCallback cb) = 0;
     virtual void add_playback_state_changed_callback(PlaybackStateChangedCallback cb) = 0;
+    virtual void add_buffering_changed_callback(BufferingChangedCallback cb) = 0;
     virtual void add_queue_changed_callback(QueueChangedCallback cb) = 0;
     virtual void add_visualization_changed_callback(VisualizationCallback cb) = 0;
     virtual void add_library_changed_callback(LibraryChangedCallback cb) = 0;
