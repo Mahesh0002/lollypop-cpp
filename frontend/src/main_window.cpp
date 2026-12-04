@@ -583,6 +583,14 @@ gboolean MainWindow::on_key_pressed(GtkEventControllerKey*, guint keyval,
             self->hide_fullscreen_player();
             return TRUE;
         }
+        if (keyval == GDK_KEY_l || keyval == GDK_KEY_L) {
+            if (self->fullscreen_player_) self->fullscreen_player_->toggle_lyrics_panel();
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_q || keyval == GDK_KEY_Q) {
+            if (self->fullscreen_player_) self->fullscreen_player_->toggle_queue_panel();
+            return TRUE;
+        }
         (void)state;
     }
     return FALSE;

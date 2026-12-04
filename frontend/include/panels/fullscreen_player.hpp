@@ -60,6 +60,8 @@ public:
     void set_repeat_one(bool enabled);
     void request_lyrics_for_track(const std::string& track_id);
     void set_queue(const std::vector<std::string>& queue_track_ids);
+    void toggle_lyrics_panel();
+    void toggle_queue_panel();
 
 private:
     MainWindow* main_window_;

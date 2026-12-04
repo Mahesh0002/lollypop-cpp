@@ -462,6 +462,18 @@ void FullscreenPlayer::set_queue(
     if (queue_panel_) queue_panel_->set_queue(queue_track_ids);
 }
 
+void FullscreenPlayer::toggle_lyrics_panel() {
+    if (!lyrics_toggle_) return;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(lyrics_toggle_),
+                                 !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(lyrics_toggle_)));
+}
+
+void FullscreenPlayer::toggle_queue_panel() {
+    if (!queue_toggle_) return;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(queue_toggle_),
+                                 !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(queue_toggle_)));
+}
+
 void FullscreenPlayer::apply_layout() {
     if (!root_ || !player_panel_) return;
     const int width = gtk_widget_get_width(root_);
