@@ -113,6 +113,9 @@ private:
     int last_width_ = 0;
     int last_height_ = 0;
     bool compact_layout_ = false;
+    // Set while programmatically syncing toggle buttons so the "toggled"
+    // handlers do not echo the change back to the backend.
+    bool updating_controls_ = false;
 
     bool has_lyrics_ = false;
     bool lyrics_tab_active_ = true;

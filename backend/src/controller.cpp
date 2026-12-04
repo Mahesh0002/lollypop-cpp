@@ -249,7 +249,10 @@ bool BackendController::initialize() {
             // Ignore corrupt preference values.
         }
     }
-    bool shuffle = load_bool("player.shuffle", false);
+    // Shuffle always starts disabled. Restoring it from the previous session
+    // made every launch resume in a random order, which is surprising; the
+    // setting is still persisted while the app is running.
+    bool shuffle = false;
     bool repeat = load_bool("player.repeat", false);
     bool repeat_one = load_bool("player.repeat_one", false);
     if (repeat && repeat_one) repeat_one = false;
@@ -2521,8 +2524,8 @@ bool BackendController::get_repeat_one() const {
 }
 
 bool BackendController::can_seek() const {
-    if (!audio_engine_) return false;
-    return audio_engine_->can_seek();
+    if (!playback_source_manager_) return false;
+    return playback_source_manager_->can_seek();
 }
 
 void BackendController::toggle_like(const std::string& track_id) {

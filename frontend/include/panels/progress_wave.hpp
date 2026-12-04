@@ -74,6 +74,7 @@ private:
     GtkWidget* wave_area_ = nullptr;
     GtkWidget* scale_ = nullptr;
     GtkGesture* gesture_ = nullptr;
+    GtkEventController* motion_controller_ = nullptr;
 
     SeekCallback seek_callback_;
     std::vector<float> spectrum_;
@@ -87,6 +88,7 @@ private:
     guint seek_commit_source_ = 0;
     bool playing_ = false;
     bool seeking_ = false;
+    bool can_seek_ = false;
     bool updating_ = false;
     bool has_accent_override_ = false;
     bool has_scheme_override_ = false;
@@ -106,9 +108,13 @@ private:
     static void on_value_changed(GtkRange* range, gpointer user_data);
     static gboolean on_pressed(GtkGestureClick* gesture, int n_press,
                                double x, double y, gpointer user_data);
+    static void on_motion(GtkEventControllerMotion* controller, double x,
+                          double y, gpointer user_data);
     static gboolean on_released(GtkGestureClick* gesture, int n_press,
                                 double x, double y, gpointer user_data);
     static gboolean on_commit_timeout(gpointer user_data);
+
+    void seek_to_x(double x);
 };
 
 } // namespace lollypop

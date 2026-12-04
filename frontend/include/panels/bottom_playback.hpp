@@ -56,6 +56,9 @@ private:
     GtkWidget* pip_button_;
     GtkWidget* shuffle_button_;
     GtkWidget* loop_button_;
+    // Set while programmatically syncing toggle buttons so the "toggled"
+    // handlers do not echo the change back to the backend.
+    bool updating_controls_ = false;
 
     void setup_ui();
     void create_row();

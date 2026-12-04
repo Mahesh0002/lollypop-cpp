@@ -38,6 +38,9 @@ ProgressWave::ProgressWave()
     gtk_widget_set_halign(scale_, GTK_ALIGN_FILL);
     gtk_widget_set_valign(scale_, GTK_ALIGN_FILL);
     gtk_widget_set_opacity(scale_, 0.0);
+    // The overlay owns pointer input so clicks jump to the exact position;
+    // the scale still provides keyboard/accessibility semantics.
+    gtk_widget_set_can_target(scale_, FALSE);
     gtk_scale_set_draw_value(GTK_SCALE(scale_), FALSE);
     gtk_range_set_value(GTK_RANGE(scale_), 0.0);
     gtk_accessible_update_property(GTK_ACCESSIBLE(scale_),
@@ -54,7 +57,21 @@ ProgressWave::ProgressWave()
     gtk_gesture_single_set_exclusive(GTK_GESTURE_SINGLE(gesture_), FALSE);
     g_signal_connect(gesture_, "pressed", G_CALLBACK(on_pressed), this);
     g_signal_connect(gesture_, "released", G_CALLBACK(on_released), this);
-    gtk_widget_add_controller(scale_, GTK_EVENT_CONTROLLER(gesture_));
+
+    // Capture the press on the overlay before the transparent GtkScale can
+    // claim the pointer. The scale's own range gestures move the slider by a
+    // page increment instead of jumping to the clicked position, so pointer
+    // seeking is handled here and keyboard seeking still goes through the
+    // scale's value-changed signal.
+    gtk_event_controller_set_propagation_phase(
+        GTK_EVENT_CONTROLLER(gesture_), GTK_PHASE_CAPTURE);
+    gtk_widget_add_controller(overlay_, GTK_EVENT_CONTROLLER(gesture_));
+
+    motion_controller_ = gtk_event_controller_motion_new();
+    gtk_event_controller_set_propagation_phase(motion_controller_,
+                                                GTK_PHASE_CAPTURE);
+    g_signal_connect(motion_controller_, "motion", G_CALLBACK(on_motion), this);
+    gtk_widget_add_controller(overlay_, motion_controller_);
 
     // GTK owns the widgets once they are attached to the tree. Weak pointers
     // let us detect teardown without ever touching a finalized GObject.
@@ -66,6 +83,8 @@ ProgressWave::ProgressWave()
                               reinterpret_cast<gpointer*>(&scale_));
     g_object_add_weak_pointer(G_OBJECT(gesture_),
                               reinterpret_cast<gpointer*>(&gesture_));
+    g_object_add_weak_pointer(G_OBJECT(motion_controller_),
+                              reinterpret_cast<gpointer*>(&motion_controller_));
 }
 
 ProgressWave::~ProgressWave() {
@@ -90,6 +109,9 @@ ProgressWave::~ProgressWave() {
     if (gesture_) {
         g_signal_handlers_disconnect_by_data(gesture_, this);
     }
+    if (motion_controller_) {
+        g_signal_handlers_disconnect_by_data(motion_controller_, this);
+    }
     remove_weak_pointers();
 }
 
@@ -109,6 +131,11 @@ void ProgressWave::remove_weak_pointers() {
     if (gesture_) {
         g_object_remove_weak_pointer(G_OBJECT(gesture_),
                                      reinterpret_cast<gpointer*>(&gesture_));
+    }
+    if (motion_controller_) {
+        g_object_remove_weak_pointer(
+            G_OBJECT(motion_controller_),
+            reinterpret_cast<gpointer*>(&motion_controller_));
     }
 }
 
@@ -160,6 +187,11 @@ void ProgressWave::set_scheme(bool dark) {
 }
 
 void ProgressWave::set_can_seek(bool can_seek) {
+    can_seek_ = can_seek;
+    if (!can_seek_ && seeking_) {
+        seeking_ = false;
+        pending_fraction_ = -1.0;
+    }
     if (scale_) {
         gtk_widget_set_visible(scale_, can_seek);
     }
@@ -374,10 +406,39 @@ void ProgressWave::on_value_changed(GtkRange* range, gpointer user_data) {
         kSeekCommitDelayMs, on_commit_timeout, self);
 }
 
-gboolean ProgressWave::on_pressed(GtkGestureClick*, int, double x, double,
-                                   gpointer user_data) {
+void ProgressWave::seek_to_x(double x) {
+    if (!overlay_) return;
+
+    // The gesture lives on the overlay, so x already matches the Cairo strip
+    // (the GtkScale itself is only an invisible accessibility/keyboard input).
+    const double width = gtk_widget_get_width(overlay_);
+    const double track_width = width - 2.0 * kEdgePadding;
+    if (track_width <= 0.0) return;
+
+    const double fraction = std::clamp(
+        (x - kEdgePadding) / track_width, 0.0, 1.0);
+    pending_fraction_ = fraction;
+    progress_ = fraction;
+
+    if (wave_area_) {
+        gtk_widget_queue_draw(wave_area_);
+    }
+    if (scale_) {
+        // Keep the accessible value in sync without treating this as a new
+        // user edit (on_value_changed would only schedule another commit).
+        updating_ = true;
+        gtk_range_set_value(GTK_RANGE(scale_), fraction);
+        updating_ = false;
+    }
+}
+
+gboolean ProgressWave::on_pressed(GtkGestureClick* gesture, int, double x,
+                                   double, gpointer user_data) {
     auto* self = static_cast<ProgressWave*>(user_data);
-    if (!self || !self->scale_ || self->duration_ <= 0.0) return FALSE;
+    if (!self || !self->overlay_ || self->duration_ <= 0.0 ||
+        !self->can_seek_) {
+        return FALSE;
+    }
 
     self->seeking_ = true;
     if (self->seek_commit_source_ != 0) {
@@ -385,30 +446,28 @@ gboolean ProgressWave::on_pressed(GtkGestureClick*, int, double x, double,
         self->seek_commit_source_ = 0;
     }
 
-    // Convert the click position on the input scale to the visible track's
-    // fraction. The Cairo track is inset by kEdgePadding on both sides.
-    const double width = gtk_widget_get_width(self->scale_);
-    const double track_width = width - 2.0 * kEdgePadding;
-    if (track_width > 0.0) {
-        const double fraction = std::clamp(
-            (x - kEdgePadding) / track_width, 0.0, 1.0);
+    self->seek_to_x(x);
 
-        // Update state directly since on_value_changed will early-return
-        // due to seeking_=true.
-        self->pending_fraction_ = fraction;
-        self->progress_ = fraction;
-        if (self->wave_area_) {
-            gtk_widget_queue_draw(self->wave_area_);
-        }
-        gtk_range_set_value(GTK_RANGE(self->scale_), fraction);
-    }
-    return FALSE;
+    // Claim the sequence so GtkScale's built-in range gesture does not move
+    // the slider by a page increment behind us.
+    gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+    return TRUE;
+}
+
+void ProgressWave::on_motion(GtkEventControllerMotion*, double x, double,
+                             gpointer user_data) {
+    auto* self = static_cast<ProgressWave*>(user_data);
+    if (!self || !self->seeking_) return;
+
+    // Dragging keeps updating the visible position; the seek is committed
+    // once on release so scrubbing does not spam the audio pipeline.
+    self->seek_to_x(x);
 }
 
 gboolean ProgressWave::on_released(GtkGestureClick*, int, double, double,
                                     gpointer user_data) {
     auto* self = static_cast<ProgressWave*>(user_data);
-    if (!self) return FALSE;
+    if (!self || !self->seeking_) return FALSE;
 
     self->seeking_ = false;
     if (self->seek_commit_source_ != 0) {

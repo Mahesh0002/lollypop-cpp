@@ -719,15 +719,21 @@ void RightNowPlaying::set_lyrics(const std::string& lyrics) {
 }
 
 void RightNowPlaying::set_shuffle(bool enabled) {
+    updating_controls_ = true;
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(shuffle_button_), enabled);
+    updating_controls_ = false;
 }
 
 void RightNowPlaying::set_repeat(bool enabled) {
+    updating_controls_ = true;
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(repeat_button_), enabled);
+    updating_controls_ = false;
 }
 
 void RightNowPlaying::set_loop(bool enabled) {
+    updating_controls_ = true;
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(loop_button_), enabled);
+    updating_controls_ = false;
 }
 
 void RightNowPlaying::set_controls_sensitive(bool sensitive) {
@@ -937,6 +943,7 @@ void RightNowPlaying::on_next_clicked(GtkButton*, gpointer user_data) {
 void RightNowPlaying::on_shuffle_toggled(GtkToggleButton* button,
                                          gpointer user_data) {
     auto* self = static_cast<RightNowPlaying*>(user_data);
+    if (self->updating_controls_) return;
     if (self->main_window_) {
         if (IPlayerService* backend = self->main_window_->get_backend()) {
             backend->set_shuffle(gtk_toggle_button_get_active(button));
@@ -947,6 +954,7 @@ void RightNowPlaying::on_shuffle_toggled(GtkToggleButton* button,
 void RightNowPlaying::on_repeat_toggled(GtkToggleButton* button,
                                         gpointer user_data) {
     auto* self = static_cast<RightNowPlaying*>(user_data);
+    if (self->updating_controls_) return;
     if (self->main_window_) {
         if (IPlayerService* backend = self->main_window_->get_backend()) {
             backend->set_repeat(gtk_toggle_button_get_active(button));
@@ -957,6 +965,7 @@ void RightNowPlaying::on_repeat_toggled(GtkToggleButton* button,
 void RightNowPlaying::on_loop_toggled(GtkToggleButton* button,
                                       gpointer user_data) {
     auto* self = static_cast<RightNowPlaying*>(user_data);
+    if (self->updating_controls_) return;
     if (self->main_window_) {
         if (IPlayerService* backend = self->main_window_->get_backend()) {
             backend->set_repeat_one(gtk_toggle_button_get_active(button));
