@@ -47,6 +47,7 @@ private:
     GtkWidget* frame_ = nullptr;
     GtkWidget* queue_view_ = nullptr;
     GtkWidget* scroller_ = nullptr;
+    GtkWidget* header_label_ = nullptr;
 
     // Row callbacks outlive a click; keep the panel alive until idle actions
     // have run and guard against callbacks arriving after destruction.

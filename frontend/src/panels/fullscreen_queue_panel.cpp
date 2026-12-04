@@ -62,14 +62,14 @@ FullscreenQueuePanel::FullscreenQueuePanel(MainWindow* main_window,
     gtk_widget_set_vexpand(frame_box, TRUE);
     gtk_widget_set_visible(frame_box, TRUE);
 
-    GtkWidget* header = gtk_label_new("Up Next");
-    gtk_widget_add_css_class(header, "fullscreen-queue-header");
-    gtk_label_set_xalign(GTK_LABEL(header), 0.0);
-    gtk_widget_set_margin_start(header, 16);
-    gtk_widget_set_margin_top(header, 14);
-    gtk_widget_set_margin_bottom(header, 8);
-    gtk_widget_set_visible(header, TRUE);
-    safe_box_append(GTK_BOX(frame_box), header);
+    header_label_ = gtk_label_new("Up Next");
+    gtk_widget_add_css_class(header_label_, "fullscreen-queue-header");
+    gtk_label_set_xalign(GTK_LABEL(header_label_), 0.0);
+    gtk_widget_set_margin_start(header_label_, 16);
+    gtk_widget_set_margin_top(header_label_, 14);
+    gtk_widget_set_margin_bottom(header_label_, 8);
+    gtk_widget_set_visible(header_label_, TRUE);
+    safe_box_append(GTK_BOX(frame_box), header_label_);
 
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(queue_view_),
                                     GTK_SELECTION_NONE);
@@ -120,6 +120,10 @@ void FullscreenQueuePanel::set_queue(
     const std::vector<std::string>& queue_track_ids) {
     safe_list_box_remove_all(GTK_LIST_BOX(queue_view_));
     queue_rows_.clear();
+    if (header_label_) {
+        const std::string h = queue_track_ids.empty() ? "Up Next" : "Up Next · " + std::to_string(queue_track_ids.size());
+        gtk_label_set_text(GTK_LABEL(header_label_), h.c_str());
+    }
 
     if (queue_track_ids.empty()) {
         GtkWidget* empty = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
