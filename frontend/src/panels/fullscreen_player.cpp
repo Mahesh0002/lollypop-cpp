@@ -26,6 +26,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace lollypop {
 namespace {
@@ -368,17 +369,40 @@ void FullscreenPlayer::update_backdrop(const std::string& artwork_path) {
     }
 
     GError* error = nullptr;
-    GdkPixbuf* pixbuf = gdk_pixbuf_new_from_file_at_scale(
-        artwork_path.c_str(), 1280, 720, FALSE, &error);
-    if (!pixbuf) {
+    GdkPixbuf* src = gdk_pixbuf_new_from_file_at_scale(
+        artwork_path.c_str(), 1600, 1600, TRUE, &error);
+    if (!src) {
         if (error) g_error_free(error);
         gtk_picture_set_paintable(GTK_PICTURE(backdrop_picture_), nullptr);
         gtk_widget_set_visible(backdrop_picture_, FALSE);
         return;
     }
 
-    GdkTexture* texture = gdk_texture_new_for_pixbuf(pixbuf);
-    g_object_unref(pixbuf);
+    const int w = std::max(1, gdk_pixbuf_get_width(src));
+    const int h = std::max(1, gdk_pixbuf_get_height(src));
+    // Downscale then upscale for a cheap, soft blur while preserving aspect.
+    const int small_w = 96;
+    const int small_h = std::max(1, (h * small_w) / w);
+    GdkPixbuf* small = gdk_pixbuf_scale_simple(src, small_w, small_h, GDK_INTERP_BILINEAR);
+    g_object_unref(src);
+    if (!small) {
+        gtk_picture_set_paintable(GTK_PICTURE(backdrop_picture_), nullptr);
+        gtk_widget_set_visible(backdrop_picture_, FALSE);
+        return;
+    }
+
+    const int blur_w = std::clamp(w, 640, 1280);
+    const int blur_h = std::max(1, (h * blur_w) / w);
+    GdkPixbuf* blurred = gdk_pixbuf_scale_simple(small, blur_w, blur_h, GDK_INTERP_BILINEAR);
+    g_object_unref(small);
+    if (!blurred) {
+        gtk_picture_set_paintable(GTK_PICTURE(backdrop_picture_), nullptr);
+        gtk_widget_set_visible(backdrop_picture_, FALSE);
+        return;
+    }
+
+    GdkTexture* texture = gdk_texture_new_for_pixbuf(blurred);
+    g_object_unref(blurred);
     gtk_picture_set_paintable(GTK_PICTURE(backdrop_picture_), GDK_PAINTABLE(texture));
     g_object_unref(texture);
     gtk_widget_set_visible(backdrop_picture_, TRUE);
