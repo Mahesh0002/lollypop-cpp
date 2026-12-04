@@ -24,7 +24,12 @@ FullscreenPlayerPanel::FullscreenPlayerPanel() {
     setup_ui();
 }
 
-FullscreenPlayerPanel::~FullscreenPlayerPanel() = default;
+FullscreenPlayerPanel::~FullscreenPlayerPanel() {
+    if (fade_source_ != 0 && root_) {
+        gtk_widget_remove_tick_callback(root_, fade_source_);
+        fade_source_ = 0;
+    }
+}
 
 void FullscreenPlayerPanel::setup_ui() {
     root_ = gtk_overlay_new();
@@ -206,7 +211,24 @@ void FullscreenPlayerPanel::set_track_info(const std::string& title,
         if (subtitle.empty()) subtitle = "Select a track to begin";
         gtk_label_set_text(GTK_LABEL(subtitle_label_), subtitle.c_str());
     }
-    if (artwork_view_) artwork_view_->set_artwork_path(artwork_path);
+    if (artwork_view_) {
+        artwork_view_->set_artwork_path(artwork_path);
+        gtk_widget_set_opacity(artwork_view_->get_widget(), 0.88);
+        if (fade_source_ != 0 && root_) {
+            gtk_widget_remove_tick_callback(root_, fade_source_);
+            fade_source_ = 0;
+        }
+        fade_opacity_ = 0.88;
+        if (root_) {
+            fade_source_ = gtk_widget_add_tick_callback(root_, +[](GtkWidget*, GdkFrameClock*, gpointer data) -> gboolean {
+                auto* self = static_cast<FullscreenPlayerPanel*>(data);
+                self->fade_opacity_ = std::min(1.0, self->fade_opacity_ + 0.06);
+                if (self->artwork_view_) gtk_widget_set_opacity(self->artwork_view_->get_widget(), self->fade_opacity_);
+                if (self->fade_opacity_ >= 1.0) { self->fade_source_ = 0; return G_SOURCE_REMOVE; }
+                return G_SOURCE_CONTINUE;
+            }, this, nullptr);
+        }
+    }
 }
 
 void FullscreenPlayerPanel::set_playback_position(double position,

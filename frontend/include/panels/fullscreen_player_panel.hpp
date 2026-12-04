@@ -104,6 +104,8 @@ private:
     int last_width_ = -1;
     int last_slide_offset_ = -1;
     int last_artwork_side_ = -1;
+    guint fade_source_ = 0;
+    double fade_opacity_ = 1.0;
 
     void setup_ui();
     void create_artwork();

@@ -506,20 +506,25 @@ button {
 }
 
 .fullscreen-artwork {
-    margin-bottom: 4px;
+    margin-bottom: 8px;
+    box-shadow: 0 28px 72px rgba(0, 0, 0, 0.42);
+}
+
+.fullscreen-track-info {
+    margin-top: 4px;
 }
 
 .fullscreen-track-title {
     font-family: var(--font-family);
-    font-size: var(--font-display-small);
+    font-size: 36px;
     font-weight: var(--font-weight-semibold);
-    letter-spacing: -0.5px;
+    letter-spacing: -0.6px;
     color: var(--fs-text);
 }
 
 .fullscreen-track-subtitle {
     font-family: var(--font-family);
-    font-size: var(--font-subhead);
+    font-size: 20px;
     font-weight: var(--font-weight-regular);
     color: var(--fs-secondary);
 }
