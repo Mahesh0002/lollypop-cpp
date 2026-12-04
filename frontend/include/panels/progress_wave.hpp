@@ -78,6 +78,7 @@ private:
 
     SeekCallback seek_callback_;
     std::vector<float> spectrum_;
+    std::vector<float> display_spectrum_;
     double wave_frequency_ = kWaveFrequency;
     double duration_ = 0.0;
     double progress_ = 0.0;

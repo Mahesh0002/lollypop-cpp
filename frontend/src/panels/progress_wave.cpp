@@ -195,6 +195,12 @@ void ProgressWave::set_can_seek(bool can_seek) {
     if (scale_) {
         gtk_widget_set_visible(scale_, can_seek);
     }
+    if (overlay_) {
+        // Only advertise a scrubbable affordance when seeking is allowed.
+        gtk_widget_set_cursor_from_name(overlay_,
+                                        can_seek ? "pointer" : nullptr);
+    }
+    if (wave_area_) gtk_widget_queue_draw(wave_area_);
 }
 
 void ProgressWave::set_seek_callback(SeekCallback callback) {
@@ -207,6 +213,15 @@ void ProgressWave::set_wave_frequency(double frequency) {
 
 void ProgressWave::set_spectrum(const std::vector<float>& magnitudes) {
     spectrum_ = magnitudes;
+    // Ease toward the new frame so bar heights do not jitter between bands.
+    if (display_spectrum_.size() == spectrum_.size()) {
+        for (size_t i = 0; i < spectrum_.size(); ++i) {
+            const float target = std::clamp(spectrum_[i], 0.0f, 1.0f);
+            display_spectrum_[i] += (target - display_spectrum_[i]) * 0.45f;
+        }
+    } else {
+        display_spectrum_ = spectrum_;
+    }
     if (wave_area_) gtk_widget_queue_draw(wave_area_);
 }
 
@@ -273,6 +288,9 @@ void ProgressWave::on_draw(GtkDrawingArea* area, cairo_t* cr, int width,
     const double amplitude = line_width * kWaveAmplitudeMultiplier;
     const double phase =
         self->animations_enabled() ? self->wave_phase_ : 0.0;
+    // A non-seekable source (live streams, some formats) reads as a calmer,
+    // dimmer strip instead of looking interactive but ignoring clicks.
+    const double state_alpha = self->can_seek_ ? 1.0 : 0.55;
 
     // Read the live --accent-color through the widget's CSS `color` property
     // so custom drawing follows ThemeManager accent changes without plumbing.
@@ -287,13 +305,14 @@ void ProgressWave::on_draw(GtkDrawingArea* area, cairo_t* cr, int width,
 
     auto wave_y = [&](double x) {
         double local_amplitude = amplitude;
-        if (!self->spectrum_.empty()) {
+        if (!self->display_spectrum_.empty()) {
             const double ratio = std::clamp(
                 (x - track_left) / track_length, 0.0, 1.0);
             const size_t band = std::min<size_t>(
-                static_cast<size_t>(ratio * self->spectrum_.size()),
-                self->spectrum_.size() - 1);
-            const float magnitude = std::clamp(self->spectrum_[band], 0.0f, 1.0f);
+                static_cast<size_t>(ratio * self->display_spectrum_.size()),
+                self->display_spectrum_.size() - 1);
+            const float magnitude =
+                std::clamp(self->display_spectrum_[band], 0.0f, 1.0f);
             local_amplitude = amplitude * (0.4 + 1.6 * magnitude);
         }
         // Wavelength is fixed to the full track length so the wave keeps its
@@ -340,8 +359,8 @@ void ProgressWave::on_draw(GtkDrawingArea* area, cairo_t* cr, int width,
             cairo_stroke(cr);
         };
 
-        stroke_wave(line_width + 6.0, 0.10); // soft glow behind the wave
-        stroke_wave(line_width, 0.95);
+        stroke_wave(line_width + 6.0, 0.10 * state_alpha); // soft glow behind the wave
+        stroke_wave(line_width, 0.95 * state_alpha);
         cairo_restore(cr);
     }
 
@@ -351,7 +370,7 @@ void ProgressWave::on_draw(GtkDrawingArea* area, cairo_t* cr, int width,
     rounded_rect(cr, played_end - handle_width / 2.0,
                  center_y - kHandleHeight / 2.0, handle_width, kHandleHeight,
                  kHandleRadius);
-    cairo_set_source_rgba(cr, accent_r, accent_g, accent_b, 1.0);
+    cairo_set_source_rgba(cr, accent_r, accent_g, accent_b, state_alpha);
     cairo_fill(cr);
 }
 
