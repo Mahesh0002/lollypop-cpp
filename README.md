@@ -2,6 +2,8 @@
 
 A native C++20 rewrite of the [Lollypop](https://gitlab.gnome.org/World/lollypop) music player for Linux, built with GTK 4, `libadwaita`, GStreamer, and SQLite.
 
+[![CI](https://github.com/Mahesh0002/lollypop-cpp/actions/workflows/ci.yml/badge.svg)](https://github.com/Mahesh0002/lollypop-cpp/actions/workflows/ci.yml)
+
 This project explores what a modern desktop music player looks like when re-architected around strict UI/backend decoupling, single-writer SQLite persistence, and lock-free audio visualization—while keeping the interface clean, accessible, and responsive.
 
 ---
