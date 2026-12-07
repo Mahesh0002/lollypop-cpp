@@ -65,6 +65,11 @@ public:
     virtual bool play_queue_index(size_t index) = 0;
     virtual void clear_queue() = 0;
 
+    // --- Sleep timer ---
+    virtual void set_sleep_timer(int seconds) = 0;
+    virtual void cancel_sleep_timer() = 0;
+    virtual int sleep_timer_remaining() const = 0;
+
     // --- Callbacks for UI updates (marshalled to GTK main context) ---
     using TrackChangedCallback = std::function<void(const Track&)>;
     using PositionChangedCallback = std::function<void(double position, double duration)>;

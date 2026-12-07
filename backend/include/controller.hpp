@@ -21,6 +21,7 @@
 #include <thread>
 #include <optional>
 #include <cstddef>
+#include <chrono>
 
 #include <glib.h>
 
@@ -206,6 +207,11 @@ public:
     void seek(double position_seconds);
     void set_volume(double volume);  // 0.0 - 1.0
     double get_volume() const;
+
+    // Sleep timer
+    void set_sleep_timer(int seconds) override;
+    void cancel_sleep_timer() override;
+    int sleep_timer_remaining() const override;
 
     // Playback state - `playing_` is the single authoritative source of truth.
     bool is_playing() const;
@@ -469,7 +475,26 @@ private:
     double pending_seek_position_ = 0.0;
     bool seek_pending_ = false;
 
+    // Audio error recovery (bounded retries with backoff).
+    std::atomic<int> audio_error_retry_count_{0};
+    std::atomic<bool> audio_error_recovery_scheduled_{false};
+    bool was_playing_before_audio_error_ = false;
+    static constexpr int kMaxAudioErrorRetries = 3;
+    static constexpr int kMaxConsecutiveErrorSkips = 3;
+    int consecutive_error_skips_ = 0;
+    guint audio_error_retry_timer_id_ = 0;
+
+    // Sleep timer: pauses playback when deadline is reached.
+    guint sleep_timer_id_ = 0;
+    std::chrono::steady_clock::time_point sleep_deadline_{};
+
+    // Gapless: reserved (disabled until pipeline natively supports it).
+
     static gboolean seek_debounce_timeout(gpointer data);
+    static gboolean audio_error_retry_timeout(gpointer data);
+    static gboolean sleep_timer_timeout(gpointer data);
+    void schedule_audio_error_recovery();
+    void execute_audio_error_recovery();
 
     void set_playing(bool playing);
     void set_buffering(bool buffering);

@@ -113,6 +113,26 @@ void QueueManager::ensure_shuffle_order_locked() {
     shuffle_pos_ = 0;
 }
 
+std::optional<size_t> QueueManager::peek_next_index() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (queue_.empty()) return std::nullopt;
+    if (repeat_mode_ == RepeatMode::Track) return current_index_;
+    // "Play next" FIFO is dynamic (will be inserted); do not guess.
+    if (!play_next_.empty()) return std::nullopt;
+    if (shuffle_) {
+        if (shuffle_dirty_ || shuffle_order_.empty()) return std::nullopt;
+        size_t pos = shuffle_pos_ + 1;
+        if (pos >= shuffle_order_.size()) {
+            if (repeat_mode_ == RepeatMode::Playlist) return shuffle_order_.empty() ? std::nullopt : std::optional<size_t>(shuffle_order_[0]);
+            return std::nullopt;
+        }
+        return shuffle_order_[pos];
+    }
+    if (current_index_ + 1 < queue_.size()) return current_index_ + 1;
+    if (repeat_mode_ == RepeatMode::Playlist) return size_t{0};
+    return std::nullopt;
+}
+
 std::optional<size_t> QueueManager::next_index() {
     std::lock_guard<std::mutex> lock(mutex_);
 

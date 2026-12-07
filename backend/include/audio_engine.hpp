@@ -28,6 +28,7 @@ public:
     using ErrorCallback = std::function<void(const std::string& error)>;
     using VizSamplesCallback = std::function<void(const float* samples,
                                                    size_t count)>;
+    using TrackSwappedCallback = std::function<void(const std::string& new_path)>;
 
     AudioEngine();
     ~AudioEngine();
@@ -58,6 +59,7 @@ public:
     // Preload the next track for gapless transition. Call when the current track
     // is near end (e.g., within 2 seconds). The track will be ready when EOS fires.
     void preload_next_track(const std::string& file_path);
+    void clear_preloaded_next_track();
     // Called internally when the preloaded track should become active.
     void commit_next_track();
 
@@ -75,6 +77,7 @@ public:
     void set_eos_callback(EndOfStreamCallback cb);
     void set_error_callback(ErrorCallback cb);
     void set_viz_samples_callback(VizSamplesCallback cb);
+    void set_track_swapped_callback(TrackSwappedCallback cb);
 
 private:
     struct Impl;

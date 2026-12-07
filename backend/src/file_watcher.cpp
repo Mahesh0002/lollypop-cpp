@@ -46,16 +46,21 @@ struct FileWatcher::Impl {
     bool add_watch_locked(const std::string& path, bool recursive) {
         if (inotify_fd < 0) return false;
 
-        const int wd = inotify_add_watch(inotify_fd, path.c_str(), kWatchMask);
-        if (wd < 0) {
-            std::cerr << "FileWatcher: failed to watch " << path << ": "
-                      << std::strerror(errno) << std::endl;
-            return false;
+        // Avoid duplicate watches (leaks inotify watch descriptors).
+        if (auto existing = path_to_wd.find(path); existing != path_to_wd.end()) {
+            if (!recursive) return true;
+            // Still walk subdirectories to ensure recursive coverage.
+        } else {
+            const int wd = inotify_add_watch(inotify_fd, path.c_str(), kWatchMask);
+            if (wd < 0) {
+                std::cerr << "FileWatcher: failed to watch " << path << ": "
+                          << std::strerror(errno) << std::endl;
+                return false;
+            }
+            wd_to_path[wd] = path;
+            path_to_wd[path] = wd;
+            if (!recursive) return true;
         }
-        wd_to_path[wd] = path;
-        path_to_wd[path] = wd;
-
-        if (!recursive) return true;
 
         std::error_code ec;
         std::filesystem::recursive_directory_iterator it(

@@ -69,6 +69,10 @@ public:
     RepeatMode repeat_mode() const { return repeat_mode_; }
     bool shuffle() const { return shuffle_; }
 
+    // Peek next index without mutating cursor/queue. Returns nullopt when
+    // next is unknown (empty queue, end w/o repeat, or play_next FIFO pending).
+    std::optional<size_t> peek_next_index() const;
+
     // Validation
     bool validate_index(size_t index) const;
 

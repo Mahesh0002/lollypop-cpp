@@ -353,7 +353,7 @@ bool BackendController::initialize() {
                       << error << std::endl;
         });
 
-        // Enable periodic incremental scanning (every 30 minutes by default)
+        // Default periodic incremental scan settings (overridden by prefs in deferred init).
         library_manager_->set_periodic_scan_enabled(true);
         library_manager_->set_periodic_scan_interval(std::chrono::minutes(30));
     }
@@ -518,6 +518,40 @@ void BackendController::initialize_deferred_services() {
         cava_visualizer_.reset();
     }
 
+    // Periodic incremental scanning: restore prefs and ensure roots are watched.
+    {
+        bool periodic_enabled = true;
+        int periodic_minutes = 30;
+        std::vector<std::string> roots;
+        {
+            std::lock_guard<std::mutex> lock(storage_mutex_);
+            if (storage_) {
+                if (auto v = storage_->get_preference("library.periodic_scan_enabled")) {
+                    periodic_enabled = (*v != "0" && *v != "false");
+                }
+                if (auto v = storage_->get_preference("library.periodic_scan_interval_min")) {
+                    try {
+                        periodic_minutes = std::max(1, std::min(1440, std::stoi(*v)));
+                    } catch (...) {}
+                }
+                roots = storage_->get_library_roots();
+            }
+        }
+        if (library_manager_) {
+            library_manager_->set_periodic_scan_interval(std::chrono::minutes(periodic_minutes));
+            library_manager_->set_periodic_scan_enabled(periodic_enabled);
+            for (const auto& root : roots) {
+                library_manager_->add_library_root(root);
+                add_watch_directory(root);
+            }
+            if (!roots.empty()) {
+                std::cout << "BackendController: Periodic scan "
+                          << (periodic_enabled ? "enabled" : "disabled")
+                          << " (" << periodic_minutes << " min), roots="
+                          << roots.size() << std::endl;
+            }
+        }
+    }
 
     // Warm the read models and write a snapshot for the next launch. This runs
     // on a low-priority idle callback, after the first frame is on screen.
@@ -592,6 +626,20 @@ void BackendController::shutdown() {
         std::lock_guard<std::mutex> lock(workers_mutex_);
         if (workers_alive_) workers_alive_->store(false);
     }
+
+    // Cancel pending audio recovery retry.
+    if (audio_error_retry_timer_id_ != 0) {
+        g_source_remove(audio_error_retry_timer_id_);
+        audio_error_retry_timer_id_ = 0;
+    }
+    audio_error_recovery_scheduled_.store(false);
+
+    // Cancel sleep timer.
+    if (sleep_timer_id_ != 0) {
+        g_source_remove(sleep_timer_id_);
+        sleep_timer_id_ = 0;
+    }
+    sleep_deadline_ = {};
 
     // Detach callbacks that capture this before any subsystem can invoke them.
     if (audio_engine_) {
@@ -761,6 +809,16 @@ void BackendController::setup_audio_callbacks() {
             return;
         }
         const bool playing = (state == AudioEngine::PlaybackState::Playing);
+        if (playing) {
+            was_playing_before_audio_error_ = true;
+            audio_error_retry_count_.store(0);
+        } else if (state == AudioEngine::PlaybackState::Stopped ||
+                   state == AudioEngine::PlaybackState::Error) {
+            // Preserve was_playing_before_audio_error_ on Error so recovery can resume.
+            if (state == AudioEngine::PlaybackState::Stopped) {
+                was_playing_before_audio_error_ = false;
+            }
+        }
         set_playing(playing);
         if (mpris_server_) {
             if (state == AudioEngine::PlaybackState::Stopped ||
@@ -794,10 +852,84 @@ void BackendController::setup_audio_callbacks() {
     // Audio engine errors.
     audio_engine_->set_error_callback([this](const std::string& error) {
         std::cerr << "BackendController: Audio engine error: " << error << std::endl;
-        // Attempt error recovery by rebuilding the pipeline and reloading the track.
-        if (audio_engine_->recover_from_error()) {
-            std::cerr << "BackendController: Error recovery succeeded, resuming playback" << std::endl;
-            audio_engine_->set_volume(volume_);
+        // Mark intent to resume if we were playing before the error.
+        if (playing_) was_playing_before_audio_error_ = true;
+        schedule_audio_error_recovery();
+    });
+
+
+}
+
+gboolean BackendController::audio_error_retry_timeout(gpointer data) {
+    auto* self = static_cast<BackendController*>(data);
+    self->audio_error_retry_timer_id_ = 0;
+    self->execute_audio_error_recovery();
+    return G_SOURCE_REMOVE;
+}
+
+void BackendController::schedule_audio_error_recovery() {
+    if (audio_error_recovery_scheduled_.exchange(true)) return;
+    if (shutdown_complete_ || !audio_engine_) {
+        audio_error_recovery_scheduled_.store(false);
+        return;
+    }
+
+    const int attempt = audio_error_retry_count_.load();
+    if (attempt >= kMaxAudioErrorRetries) {
+        std::cerr << "BackendController: Audio recovery gave up after "
+                  << attempt << " attempts" << std::endl;
+        audio_error_recovery_scheduled_.store(false);
+        audio_error_retry_count_.store(0);
+        const bool should_skip = was_playing_before_audio_error_;
+        was_playing_before_audio_error_ = false;
+        // Unrecoverable: try skipping to next track (bounded) to avoid getting stuck.
+        if (should_skip && is_playback_source_internal() &&
+            queue_manager_->repeat_mode() != RepeatMode::Track &&
+            consecutive_error_skips_ < kMaxConsecutiveErrorSkips) {
+            auto next_idx = queue_manager_->next_index();
+            if (next_idx.has_value()) {
+                ++consecutive_error_skips_;
+                std::cerr << "BackendController: Skipping to next track after unrecoverable error ("
+                          << consecutive_error_skips_ << "/" << kMaxConsecutiveErrorSkips << ")" << std::endl;
+                start_queue_index(*next_idx);
+                return;
+            }
+        }
+        consecutive_error_skips_ = 0;
+        set_playing(false);
+        if (mpris_server_) mpris_server_->update_stopped();
+        return;
+    }
+
+    // Exponential backoff: 0s, 1s, 2s, 4s (capped).
+    const unsigned delay_sec = (attempt == 0) ? 0u : std::min(4u, (1u << (attempt - 1)));
+    if (delay_sec == 0) {
+        // Run on next idle-ish tick to avoid re-entrancy inside GStreamer callback.
+        audio_error_retry_timer_id_ = g_timeout_add(0, &BackendController::audio_error_retry_timeout, this);
+    } else {
+        std::cerr << "BackendController: Scheduling audio recovery attempt "
+                  << (attempt + 1) << "/" << kMaxAudioErrorRetries
+                  << " in " << delay_sec << "s" << std::endl;
+        audio_error_retry_timer_id_ = g_timeout_add_seconds(delay_sec, &BackendController::audio_error_retry_timeout, this);
+    }
+}
+
+void BackendController::execute_audio_error_recovery() {
+    audio_error_recovery_scheduled_.store(false);
+    if (shutdown_complete_ || !audio_engine_) return;
+
+    const int attempt = audio_error_retry_count_.fetch_add(1) + 1;
+    std::cerr << "BackendController: Audio recovery attempt " << attempt
+              << "/" << kMaxAudioErrorRetries << std::endl;
+
+    if (audio_engine_->recover_from_error()) {
+        std::cerr << "BackendController: Error recovery succeeded" << std::endl;
+        audio_engine_->set_volume(volume_);
+        // Pipeline was rebuilt; re-sync visualizer to negotiated caps.
+        if (visualizer_engine_ && audio_engine_) {
+            visualizer_engine_->set_sample_rate(audio_engine_->get_viz_sample_rate());
+        }
+        if (was_playing_before_audio_error_) {
             audio_engine_->play();
             set_playing(true);
             if (mpris_server_) {
@@ -805,12 +937,19 @@ void BackendController::setup_audio_callbacks() {
                 mpris_server_->update_track(current_track_);
             }
         } else {
-            std::cerr << "BackendController: Error recovery failed" << std::endl;
-            set_playing(false);
-            if (mpris_server_) mpris_server_->update_stopped();
+            // Recovered pipeline but don't auto-play if user wasn't playing.
+            if (mpris_server_) mpris_server_->update_track(current_track_);
         }
-    });
+        audio_error_retry_count_.store(0);
+        consecutive_error_skips_ = 0;
+        return;
+    }
+
+    std::cerr << "BackendController: Error recovery failed (attempt " << attempt << ")" << std::endl;
+    // Retry (bounded).
+    schedule_audio_error_recovery();
 }
+
 
 void BackendController::setup_mpris_callbacks() {
     if (!mpris_manager_) return;
@@ -2134,6 +2273,13 @@ bool BackendController::start_queue_index(size_t index) {
     }
     duration_ = current_track_.duration;
     position_ = 0.0;
+    audio_error_retry_count_.store(0);
+    was_playing_before_audio_error_ = false;
+    if (audio_error_retry_timer_id_ != 0) {
+        g_source_remove(audio_error_retry_timer_id_);
+        audio_error_retry_timer_id_ = 0;
+    }
+    audio_error_recovery_scheduled_.store(false);
 
     if (current_track_.id.empty()) {
         std::cerr << "BackendController: Track not found in queue" << std::endl;
@@ -2147,6 +2293,7 @@ bool BackendController::start_queue_index(size_t index) {
             audio_engine_->set_volume(volume_);
             audio_engine_->play();
             set_playing(true);
+            consecutive_error_skips_ = 0;
             update_play_statistics();
 
             // Update visualizer engine with the actual pipeline sample rate
@@ -2239,7 +2386,52 @@ void BackendController::pause() {
     sync_mpris_capabilities();
 }
 
+
+gboolean BackendController::sleep_timer_timeout(gpointer data) {
+    auto* self = static_cast<BackendController*>(data);
+    self->sleep_timer_id_ = 0;
+    self->sleep_deadline_ = {};
+    if (self->shutdown_complete_) return G_SOURCE_REMOVE;
+    std::cout << "BackendController: Sleep timer fired, pausing playback" << std::endl;
+    if (self->is_playing()) {
+        self->pause();
+    }
+    return G_SOURCE_REMOVE;
+}
+
+void BackendController::set_sleep_timer(int seconds) {
+    if (seconds <= 0) {
+        cancel_sleep_timer();
+        return;
+    }
+    if (sleep_timer_id_ != 0) {
+        g_source_remove(sleep_timer_id_);
+        sleep_timer_id_ = 0;
+    }
+    sleep_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    sleep_timer_id_ = g_timeout_add_seconds(static_cast<guint>(seconds),
+                                            &BackendController::sleep_timer_timeout, this);
+    std::cout << "BackendController: Sleep timer set for " << seconds << "s" << std::endl;
+}
+
+void BackendController::cancel_sleep_timer() {
+    if (sleep_timer_id_ != 0) {
+        g_source_remove(sleep_timer_id_);
+        sleep_timer_id_ = 0;
+    }
+    sleep_deadline_ = {};
+}
+
+int BackendController::sleep_timer_remaining() const {
+    if (sleep_timer_id_ == 0) return 0;
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= sleep_deadline_) return 0;
+    const auto remaining = std::chrono::duration_cast<std::chrono::seconds>(sleep_deadline_ - now).count();
+    return remaining > 0 ? static_cast<int>(remaining) : 0;
+}
 void BackendController::stop() {
+    cancel_sleep_timer();
+    if (audio_engine_) audio_engine_->clear_preloaded_next_track();
     // Route through PlaybackSourceManager for source-aware behavior.
     playback_source_manager_->stop();
     set_buffering(false);
@@ -2408,6 +2600,7 @@ bool BackendController::enqueue_track(const std::string& track_id, bool next) {
     if (!queue_manager_->enqueue(track_id, next)) return false;
     persist_queue();
     emit_queue_changed();
+
     return true;
 }
 

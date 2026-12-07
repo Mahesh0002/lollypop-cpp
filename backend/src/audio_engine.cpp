@@ -77,6 +77,7 @@ struct AudioEngine::Impl {
     std::function<void(PlaybackState)> state_cb;
     std::function<void()> eos_cb;
     std::function<void(const std::string&)> error_cb;
+    std::function<void(const std::string&)> track_swapped_cb;
     std::shared_ptr<VizCallbackState> viz_state =
         std::make_shared<VizCallbackState>();
     // Owned by the appsink signal closure (freed by its GDestroyNotify).
@@ -110,6 +111,8 @@ struct AudioEngine::Impl {
     GstElement* next_decodebin = nullptr;
     GstPad* next_decodebin_pad = nullptr;
     bool next_audio_pad_linked = false;
+    std::atomic<bool> track_swapped_pending{false};
+    std::string swapped_file_path;
 
     static gboolean bus_callback(GstBus* bus, GstMessage* msg, gpointer user_data);
     static gboolean position_timeout(gpointer user_data);
@@ -128,8 +131,6 @@ struct AudioEngine::Impl {
     bool build_next_track(const std::string& file_path);
     void clear_next_track();
     // Called from the about-to-finish signal to swap in the next track
-    static void on_about_to_finish(GstElement* /*decodebin*/, gpointer user_data);
-    static GstPadProbeReturn on_next_decodebin_pad_added(GstPad* pad, GstPadProbeInfo* info, gpointer user_data);
 };
 
 // ---------------------------------------------------------------------------
@@ -278,6 +279,7 @@ void AudioEngine::shutdown() {
         impl->state_cb = nullptr;
         impl->eos_cb = nullptr;
         impl->error_cb = nullptr;
+        impl->track_swapped_cb = nullptr;
     }
     {
         std::lock_guard<std::mutex> viz_lock(impl->viz_state->mutex);
@@ -636,75 +638,20 @@ GstPad* AudioEngine::Impl::request_tee_pad(const char* pad_name) {
 // Gapless playback implementation
 // ---------------------------------------------------------------------------
 
-bool AudioEngine::Impl::build_next_track(const std::string& file_path) {
-    if (!pipeline) return false;
-
+bool AudioEngine::Impl::build_next_track(const std::string& /*file_path*/) {
+    // Safe redesign: the custom filesrc/decodebin pipeline does not expose a
+    // supported about-to-finish signal, and prerolling a second decodebin into
+    // the same live pipeline proved unstable (not-linked stream errors).
+    // Gapless requires a pipeline architecture that natively supports it
+    // (e.g. playbin3/uridecodebin3 with about-to-finish). Keep inert for now.
     clear_next_track();
-
-    next_filesrc = gst_element_factory_make("filesrc", "next-filesrc");
-    next_decodebin = gst_element_factory_make("decodebin", "next-decodebin");
-
-    if (!next_filesrc || !next_decodebin) {
-        std::cerr << "AudioEngine: Failed to create next track elements" << std::endl;
-        clear_next_track();
-        return false;
-    }
-
-    g_object_set(next_filesrc, "location", file_path.c_str(), nullptr);
-
-    // Add to pipeline
-    gst_bin_add_many(GST_BIN(pipeline), next_filesrc, next_decodebin, nullptr);
-
-    // Link filesrc -> next_decodebin
-    if (!gst_element_link(next_filesrc, next_decodebin)) {
-        std::cerr << "AudioEngine: Failed to link next filesrc to decodebin" << std::endl;
-        clear_next_track();
-        return false;
-    }
-
-    // Set up pad-added handler for next_decodebin
-    g_signal_connect(next_decodebin, "pad-added",
-                     G_CALLBACK(on_next_decodebin_pad_added), this);
-
-    // Listen for about-to-finish on the current decodebin. Disconnect any
-    // handler left by a previous preroll so rebuilds cannot stack handlers.
-    if (decodebin) {
-        g_signal_handlers_disconnect_by_func(
-            decodebin,
-            reinterpret_cast<gpointer>(G_CALLBACK(on_about_to_finish)), this);
-        g_signal_connect(decodebin, "about-to-finish",
-                         G_CALLBACK(on_about_to_finish), this);
-    }
-
-    // Set next track to PAUSED to preroll
-    GstStateChangeReturn ret = gst_element_set_state(GST_ELEMENT(next_decodebin), GST_STATE_PAUSED);
-    if (ret == GST_STATE_CHANGE_FAILURE) {
-        std::cerr << "AudioEngine: Failed to preroll next track" << std::endl;
-        clear_next_track();
-        return false;
-    }
-
-    // Wait for preroll (async is fine - we just need it ready by EOS)
-    GstState state, pending;
-    ret = gst_element_get_state(GST_ELEMENT(next_decodebin), &state, &pending, 2 * GST_SECOND);
-    if (ret == GST_STATE_CHANGE_FAILURE) {
-        std::cerr << "AudioEngine: Next track preroll failed" << std::endl;
-        clear_next_track();
-        return false;
-    }
-
-    next_track_ready.store(true);
-    return true;
+    return false;
 }
 
 void AudioEngine::Impl::clear_next_track() {
     if (next_decodebin) {
-        g_signal_handlers_disconnect_by_func(next_decodebin,
-                                             reinterpret_cast<gpointer>(
-                                                 G_CALLBACK(on_next_decodebin_pad_added)),
-                                             this);
         gst_element_set_state(GST_ELEMENT(next_decodebin), GST_STATE_NULL);
-        gst_bin_remove(GST_BIN(pipeline), next_decodebin);
+        if (pipeline) gst_bin_remove(GST_BIN(pipeline), next_decodebin);
         gst_object_unref(next_decodebin);
         next_decodebin = nullptr;
     }
@@ -720,98 +667,6 @@ void AudioEngine::Impl::clear_next_track() {
     next_file_path.clear();
 }
 
-// Called when the current decodebin is about to finish - swap in the next track
-void AudioEngine::Impl::on_about_to_finish(GstElement* /*decodebin*/, gpointer user_data) {
-    auto* impl = static_cast<Impl*>(user_data);
-    if (!impl->next_track_ready.load()) return;
-
-    std::lock_guard<std::mutex> lock(impl->next_track_mutex);
-    if (!impl->next_audio_pad_linked || !impl->next_decodebin_pad) return;
-
-    // Swap the decodebin: unlink old, link new
-    // Unlink old decodebin from audioconvert
-    GstPad* audioconvert_sink = gst_element_get_static_pad(impl->audioconvert, "sink");
-    if (audioconvert_sink && gst_pad_is_linked(audioconvert_sink)) {
-        GstPad* old_src = gst_pad_get_peer(audioconvert_sink);
-        if (old_src) {
-            gst_pad_unlink(old_src, audioconvert_sink);
-            gst_object_unref(old_src);
-        }
-    }
-
-    // Link next_decodebin to audioconvert
-    if (impl->next_decodebin_pad && audioconvert_sink) {
-        if (gst_pad_link(impl->next_decodebin_pad, audioconvert_sink) != GST_PAD_LINK_OK) {
-            std::cerr << "AudioEngine: Failed to link next track for gapless playback" << std::endl;
-            if (audioconvert_sink) gst_object_unref(audioconvert_sink);
-            return;
-        }
-        impl->audio_pad_linked = true;
-    }
-    if (audioconvert_sink) gst_object_unref(audioconvert_sink);
-
-    // Clean up old decodebin. Disconnect BOTH handlers before unref'ing it;
-    // leaving "about-to-finish" connected can fire on a destroyed object.
-    if (impl->decodebin) {
-        g_signal_handlers_disconnect_by_func(impl->decodebin,
-                                             reinterpret_cast<gpointer>(
-                                                 G_CALLBACK(Impl::on_decodebin_pad_added)),
-                                             impl);
-        g_signal_handlers_disconnect_by_func(impl->decodebin,
-                                             reinterpret_cast<gpointer>(
-                                                 G_CALLBACK(Impl::on_about_to_finish)),
-                                             impl);
-        gst_element_set_state(GST_ELEMENT(impl->decodebin), GST_STATE_NULL);
-        gst_bin_remove(GST_BIN(impl->pipeline), impl->decodebin);
-        gst_object_unref(impl->decodebin);
-    }
-
-    // Promote next decodebin to current
-    impl->decodebin = impl->next_decodebin;
-    impl->filesrc = impl->next_filesrc;
-    impl->next_decodebin = nullptr;
-    impl->next_filesrc = nullptr;
-    impl->next_decodebin_pad = nullptr;
-    impl->next_audio_pad_linked = false;
-    impl->next_track_ready.store(false);
-
-    // Update last_loaded_file to the new track
-    impl->last_loaded_file = impl->next_file_path;
-    impl->next_file_path.clear();
-
-    // Re-setup about-to-finish for the new current decodebin
-    g_signal_connect(impl->decodebin, "about-to-finish",
-                     G_CALLBACK(on_about_to_finish), impl);
-}
-
-// Pad probe callback for next_decodebin pad-added
-GstPadProbeReturn AudioEngine::Impl::on_next_decodebin_pad_added(GstPad* pad, GstPadProbeInfo* /*info*/, gpointer user_data) {
-    auto* impl = static_cast<Impl*>(user_data);
-
-    GstCaps* caps = gst_pad_get_current_caps(pad);
-    if (!caps) caps = gst_pad_query_caps(pad, nullptr);
-
-    bool is_audio = false;
-    if (caps) {
-        GstStructure* s = gst_caps_get_structure(caps, 0);
-        if (s && g_str_has_prefix(gst_structure_get_name(s), "audio/")) {
-            is_audio = true;
-        }
-        gst_caps_unref(caps);
-    }
-
-    if (!is_audio) return GST_PAD_PROBE_OK;
-
-    GstPad* sink_pad = gst_element_get_static_pad(impl->audioconvert, "sink");
-    if (!sink_pad) return GST_PAD_PROBE_OK;
-
-    // Store the pad for later linking in about-to-finish
-    impl->next_decodebin_pad = GST_PAD(gst_object_ref(pad));
-    impl->next_audio_pad_linked = false;  // Will be linked in about-to-finish
-
-    gst_object_unref(sink_pad);
-    return GST_PAD_PROBE_REMOVE;
-}
 
 // ---------------------------------------------------------------------------
 // Playback control
@@ -853,6 +708,14 @@ bool AudioEngine::load_track(const std::string& file_path) {
 
     // Increment load generation to invalidate any pending callbacks
     uint64_t gen = ++impl->load_generation;
+
+    // Clear any preloaded next track (manual load invalidates it).
+    {
+        std::lock_guard<std::mutex> lock(impl->next_track_mutex);
+        impl->clear_next_track();
+        impl->track_swapped_pending.store(false);
+        impl->swapped_file_path.clear();
+    }
 
     // Stop the pipeline first if it's running - wait for NULL to settle
     GstStateChangeReturn ret = gst_element_set_state(GST_ELEMENT(impl->pipeline), GST_STATE_NULL);
@@ -1086,26 +949,23 @@ bool AudioEngine::is_gapless_enabled() const {
     return impl->gapless_enabled;
 }
 
-void AudioEngine::preload_next_track(const std::string& file_path) {
-    Impl* impl = impl_.get();
-    if (!impl || !impl->pipeline || !impl->gapless_enabled) return;
-    if (file_path.empty()) return;
+void AudioEngine::preload_next_track(const std::string& /*file_path*/) {
+    // Intentionally disabled: safe gapless is not supported by the current
+    // custom decodebin pipeline (no about-to-finish; second-decodebin preroll
+    // was unstable). Keep as no-op to avoid regressions.
+    clear_preloaded_next_track();
+}
 
+void AudioEngine::clear_preloaded_next_track() {
+    Impl* impl = impl_.get();
+    if (!impl) return;
     std::lock_guard<std::mutex> lock(impl->next_track_mutex);
-    if (impl->next_file_path == file_path && impl->next_track_ready.load()) {
-        return;  // Already preloaded
-    }
-    impl->next_file_path = file_path;
-    if (!impl->build_next_track(file_path)) {
-        std::cerr << "AudioEngine: Failed to preload next track: " << file_path << std::endl;
-        impl->next_file_path.clear();
-    }
+    impl->clear_next_track();
 }
 
 void AudioEngine::commit_next_track() {
     Impl* impl = impl_.get();
     if (!impl) return;
-    // The actual commit happens in on_about_to_finish callback
     // This is just a no-op for API consistency
 }
 
@@ -1195,6 +1055,11 @@ void AudioEngine::set_eos_callback(EndOfStreamCallback cb) {
 void AudioEngine::set_error_callback(ErrorCallback cb) {
     std::lock_guard<std::mutex> lock(impl_->callback_mutex);
     impl_->error_cb = std::move(cb);
+}
+
+void AudioEngine::set_track_swapped_callback(TrackSwappedCallback cb) {
+    std::lock_guard<std::mutex> lock(impl_->callback_mutex);
+    impl_->track_swapped_cb = std::move(cb);
 }
 
 void AudioEngine::set_viz_samples_callback(VizSamplesCallback cb) {
@@ -1375,6 +1240,20 @@ gboolean AudioEngine::Impl::position_timeout(gpointer user_data) {
 }
 
 void AudioEngine::Impl::update_position() {
+    if (track_swapped_pending.exchange(false)) {
+        std::string path;
+        std::function<void(const std::string&)> cb;
+        {
+            std::lock_guard<std::mutex> lock(next_track_mutex);
+            path = swapped_file_path;
+            swapped_file_path.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(callback_mutex);
+            cb = track_swapped_cb;
+        }
+        if (cb && !path.empty()) cb(path);
+    }
     gint64 pos_ns = 0, dur_ns = 0;
     bool have_pos = pipeline &&
         gst_element_query_position(GST_ELEMENT(pipeline), GST_FORMAT_TIME,
