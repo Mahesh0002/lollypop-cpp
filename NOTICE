@@ -1,0 +1,26 @@
+lollypop-cpp
+Copyright (C) 2026 Ganji Mahesh and contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+---
+
+This project is an independent C++ rewrite inspired by Lollypop
+(https://gitlab.gnome.org/World/lollypop), which is distributed under the GNU
+General Public License v3.0.
+
+It is not a fork of that project and is not affiliated with or endorsed by the
+upstream Lollypop maintainers. The name "Lollypop", upstream artwork,
+translations, and any third-party assets remain the property of their
+respective authors and are used here only to describe what this project is a
+rewrite of.
+
+Third-party source code vendored under third_party/ retains its own license,
+included alongside those sources.

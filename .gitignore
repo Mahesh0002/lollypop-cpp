@@ -50,3 +50,11 @@ cmake-build-*/
 
 # Backups
 *.backup
+
+# Python helper scripts
+__pycache__/
+*.pyc
+.venv/
+
+# Benchmark output
+bench-results/

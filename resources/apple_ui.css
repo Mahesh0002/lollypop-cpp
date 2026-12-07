@@ -423,6 +423,13 @@ button {
     --fs-line: rgba(255, 255, 255, 0.22);
     --fs-hover: rgba(255, 255, 255, 0.10);
     --fs-active: rgba(255, 255, 255, 0.16);
+    --fs-active-subtle: rgba(255, 255, 255, 0.06);
+    --fs-muted: rgba(255, 255, 255, 0.46);
+    --fs-tertiary: rgba(255, 255, 255, 0.62);
+    --fs-scrim-start: rgba(14, 14, 18, 0.22);
+    --fs-scrim-mid: rgba(14, 14, 18, 0.46);
+    --fs-scrim-end: rgba(14, 14, 18, 0.72);
+    --fs-shadow: rgba(0, 0, 0, 0.42);
 
     background-color: var(--fs-bg);
     color: var(--fs-text);
@@ -435,9 +442,9 @@ button {
 .fullscreen-backdrop-scrim {
     background-image: linear-gradient(
         180deg,
-        rgba(14, 14, 18, 0.22) 0%,
-        rgba(14, 14, 18, 0.46) 45%,
-        rgba(14, 14, 18, 0.72) 100%
+        var(--fs-scrim-start) 0%,
+        var(--fs-scrim-mid) 45%,
+        var(--fs-scrim-end) 100%
     );
 }
 
@@ -450,7 +457,7 @@ button {
 }
 
 .fullscreen-chrome {
-    transition: opacity 220ms ease;
+    transition: opacity var(--motion-slow) var(--ease-out);
 }
 
 .fullscreen-content {
@@ -511,7 +518,7 @@ button {
 
 .fullscreen-artwork {
     margin-bottom: 8px;
-    box-shadow: 0 28px 72px rgba(0, 0, 0, 0.42);
+    box-shadow: 0 28px 72px var(--fs-shadow);
 }
 
 .fullscreen-track-info {
@@ -520,7 +527,7 @@ button {
 
 .fullscreen-track-title {
     font-family: var(--font-family);
-    font-size: 36px;
+    font-size: var(--font-display);
     font-weight: var(--font-weight-semibold);
     letter-spacing: -0.6px;
     color: var(--fs-text);
@@ -528,7 +535,7 @@ button {
 
 .fullscreen-track-subtitle {
     font-family: var(--font-family);
-    font-size: 20px;
+    font-size: var(--font-title3);
     font-weight: var(--font-weight-regular);
     color: var(--fs-secondary);
 }
@@ -641,11 +648,11 @@ button {
 }
 
 .fullscreen-queue-header {
-    font-size: 13px;
+    font-size: var(--font-footnote);
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: rgba(255,255,255,0.62);
+    color: var(--fs-tertiary);
 }
 
 .fullscreen-queue-row .track-row-artist,
@@ -656,14 +663,14 @@ button {
 }
 
 .fullscreen-queue-current {
-    background-color: rgba(255,255,255,0.10);
+    background-color: var(--fs-hover);
     border-radius: 12px;
 }
 
 /* Keyboard focus on a side panel stays on the surface, not a single row. */
 .fullscreen-lyrics-frame:focus-within,
 .fullscreen-queue-frame:focus-within {
-    outline: 2px solid var(--border-focus, rgba(255,255,255,0.55));
+    outline: 2px solid var(--border-focus, var(--fs-tertiary));
     outline-offset: -2px;
 }
 
@@ -689,25 +696,25 @@ button {
 
 .fullscreen-player .lyrics-row.past,
 .fullscreen-player .lyrics-row.future {
-    color: rgba(255,255,255,0.46);
+    color: var(--fs-muted);
     padding-top: 14px;
     padding-bottom: 14px;
 }
 
 .fullscreen-player .lyrics-row.active {
     color: var(--fs-text);
-    background-color: rgba(255,255,255,0.06);
+    background-color: var(--fs-active-subtle);
     border-radius: 14px;
 }
 
 .fullscreen-player .lyrics-row.active .lyrics-line {
     color: var(--fs-text);
-    font-size: 34px;
+    font-size: var(--font-display);
     font-weight: 700;
 }
 
 .fullscreen-player .lyrics-message {
-    color: rgba(255,255,255,0.72);
+    color: var(--fs-secondary);
     font-size: var(--font-title3);
     padding: 24px;
 }
