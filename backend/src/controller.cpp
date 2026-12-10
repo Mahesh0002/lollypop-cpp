@@ -834,7 +834,7 @@ void BackendController::setup_audio_callbacks() {
     // End of stream - advance to next track.
     audio_engine_->set_eos_callback([this]() {
         std::cout << "BackendController: End of stream reached" << std::endl;
-        if (repeat_one_) {
+        if (queue_manager_->repeat_mode() == RepeatMode::Track) {
             position_ = 0.0;
             audio_engine_->seek(0.0);
             audio_engine_->play();
@@ -2677,49 +2677,61 @@ void BackendController::set_shuffle(bool enabled) {
 }
 
 void BackendController::set_repeat(bool enabled) {
-    queue_manager_->set_repeat(enabled ? RepeatMode::Playlist :
-                                         RepeatMode::None);
+    // Tri-state repeat mode: "enable repeat-all" and "disable repeat-one" are
+    // different operations. Disabling repeat-all must leave an active
+    // repeat-one mode untouched (and vice versa), otherwise remote clients
+    // that send both flags in sequence silently clear the mode they just set.
     if (enabled) {
-        repeat_one_ = false;
+        queue_manager_->set_repeat(RepeatMode::Playlist);
+    } else if (queue_manager_->repeat_mode() == RepeatMode::Playlist) {
+        queue_manager_->set_repeat(RepeatMode::None);
     }
+
+    const bool repeat_on =
+        queue_manager_->repeat_mode() == RepeatMode::Playlist;
+    const bool repeat_one_on =
+        queue_manager_->repeat_mode() == RepeatMode::Track;
+
     if (storage_) {
         std::lock_guard<std::mutex> lock(storage_mutex_);
-        storage_->set_preference("player.repeat", enabled ? "1" : "0");
+        storage_->set_preference("player.repeat", repeat_on ? "1" : "0");
         storage_->set_preference("player.repeat_one",
-                                 queue_manager_->repeat_mode() ==
-                                     RepeatMode::Track ? "1" : "0");
+                                 repeat_one_on ? "1" : "0");
     }
     if (mpris_server_) {
-        mpris_server_->update_loop_state(enabled ? 1 : 0);
+        mpris_server_->update_loop_state(repeat_one_on ? 2
+                                         : (repeat_on ? 1 : 0));
     }
     sync_mpris_capabilities();
-    emit_repeat_changed(enabled);
-    // Also emit repeat_one change since it was reset
-    if (enabled) {
-        emit_repeat_one_changed(false);
-    }
+    emit_repeat_changed(repeat_on);
+    emit_repeat_one_changed(repeat_one_on);
 }
 
 void BackendController::set_repeat_one(bool enabled) {
-    queue_manager_->set_repeat(enabled ? RepeatMode::Track :
-                                         RepeatMode::None);
-    repeat_one_ = enabled;
+    if (enabled) {
+        queue_manager_->set_repeat(RepeatMode::Track);
+    } else if (queue_manager_->repeat_mode() == RepeatMode::Track) {
+        queue_manager_->set_repeat(RepeatMode::None);
+    }
+
+    const bool repeat_on =
+        queue_manager_->repeat_mode() == RepeatMode::Playlist;
+    const bool repeat_one_on =
+        queue_manager_->repeat_mode() == RepeatMode::Track;
+
     if (storage_) {
         std::lock_guard<std::mutex> lock(storage_mutex_);
-        storage_->set_preference("player.repeat",
-                                 queue_manager_->repeat_mode() ==
-                                     RepeatMode::Playlist ? "1" : "0");
-        storage_->set_preference("player.repeat_one", enabled ? "1" : "0");
+        storage_->set_preference("player.repeat", repeat_on ? "1" : "0");
+        storage_->set_preference("player.repeat_one",
+                                 repeat_one_on ? "1" : "0");
     }
     if (mpris_server_) {
-        mpris_server_->update_loop_state(enabled ? 2 : 0);
+        mpris_server_->update_loop_state(repeat_one_on ? 2
+                                         : (repeat_on ? 1 : 0));
     }
     sync_mpris_capabilities();
-    emit_repeat_one_changed(enabled);
-    // Also emit repeat change since it was reset
-    if (enabled) {
-        emit_repeat_changed(false);
-    }
+    emit_repeat_changed(repeat_on);
+    emit_repeat_one_changed(repeat_one_on);
 }
 
 bool BackendController::get_shuffle() const {
@@ -2863,8 +2875,14 @@ void BackendController::setup_mpris_server_callbacks() {
 
     // Remote client requests loop/shuffle change
     mpris_server_->set_loop_state_changed_callback([this](int loop_state) {
-        set_repeat(loop_state == 1);     // Playlist -> repeat
-        set_repeat_one(loop_state == 2); // Track -> repeat-one
+        if (loop_state == 1) {
+            set_repeat(true);
+        } else if (loop_state == 2) {
+            set_repeat_one(true);
+        } else {
+            set_repeat(false);
+            set_repeat_one(false);
+        }
     });
     mpris_server_->set_shuffle_changed_callback([this](bool shuffle) {
         set_shuffle(shuffle);

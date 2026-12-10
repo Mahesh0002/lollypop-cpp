@@ -127,6 +127,46 @@ TEST_F(QueueManagerTest, ShuffleNoImmediateRepeat) {
     EXPECT_FALSE(qm.next_index().has_value());
 }
 
+TEST_F(QueueManagerTest, ShuffleEnabledMidQueueSkipsCurrentTrack) {
+    qm.set_queue({"a", "b", "c", "d", "e"}, 3);
+    qm.set_shuffle(true);
+
+    // The current track is anchored at the front of the permutation, so the
+    // first Next after enabling shuffle must move to a different track.
+    auto next = qm.next_index();
+    ASSERT_TRUE(next.has_value());
+    EXPECT_NE(*next, 3u);
+}
+
+TEST_F(QueueManagerTest, ShuffleRepeatPlaylistFreshCyclePerWrap) {
+    qm.set_queue({"a", "b", "c", "d", "e"}, 2);
+    qm.set_shuffle(true);
+    qm.set_repeat(RepeatMode::Playlist);
+
+    // First cycle: current track plus every other track exactly once.
+    std::set<size_t> first_cycle{2};
+    for (int i = 0; i < 4; ++i) {
+        auto next = qm.next_index();
+        ASSERT_TRUE(next.has_value()) << "run " << i;
+        EXPECT_EQ(first_cycle.count(*next), 0u) << "run " << i;
+        first_cycle.insert(*next);
+    }
+    EXPECT_EQ(first_cycle.size(), 5u);
+
+    // Crossing the wrap must not replay the track that just played, and the
+    // next full cycle must still visit every track exactly once.
+    size_t previous = qm.current_index();
+    std::set<size_t> second_cycle;
+    for (int i = 0; i < 5; ++i) {
+        auto next = qm.next_index();
+        ASSERT_TRUE(next.has_value()) << "run " << i;
+        EXPECT_NE(*next, previous) << "run " << i;
+        second_cycle.insert(*next);
+        previous = *next;
+    }
+    EXPECT_EQ(second_cycle.size(), 5u);
+}
+
 TEST_F(QueueManagerTest, EnqueuePlayNext) {
     qm.set_queue({"a", "b", "c"}, 0);
     qm.enqueue("next1", true);  // Play next

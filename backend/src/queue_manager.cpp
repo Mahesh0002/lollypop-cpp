@@ -109,6 +109,17 @@ void QueueManager::ensure_shuffle_order_locked() {
         size_t j = dist(rng_);
         std::swap(shuffle_order_[i - 1], shuffle_order_[j]);
     }
+    // Anchor the currently playing track at the front of the permutation.
+    // Otherwise the first next_index() after enabling shuffle (or after any
+    // queue mutation) can pick the track that is already playing, which makes
+    // shuffle look like it did nothing.
+    if (!shuffle_order_.empty()) {
+        const auto it = std::find(shuffle_order_.begin(), shuffle_order_.end(),
+                                  current_index_);
+        if (it != shuffle_order_.end()) {
+            std::iter_swap(shuffle_order_.begin(), it);
+        }
+    }
     shuffle_dirty_ = false;
     shuffle_pos_ = 0;
 }
@@ -123,7 +134,8 @@ std::optional<size_t> QueueManager::peek_next_index() const {
         if (shuffle_dirty_ || shuffle_order_.empty()) return std::nullopt;
         size_t pos = shuffle_pos_ + 1;
         if (pos >= shuffle_order_.size()) {
-            if (repeat_mode_ == RepeatMode::Playlist) return shuffle_order_.empty() ? std::nullopt : std::optional<size_t>(shuffle_order_[0]);
+            // A repeat-all wrap builds a fresh permutation, so the next track
+            // is not knowable until next_index() runs.
             return std::nullopt;
         }
         return shuffle_order_[pos];
@@ -156,25 +168,32 @@ std::optional<size_t> QueueManager::next_index() {
     }
 
     if (shuffle_) {
-        ensure_shuffle_order_locked();
-        if (shuffle_order_.empty()) return std::nullopt;
-        // Advance the shuffle cursor.
-        ++shuffle_pos_;
-        if (shuffle_pos_ >= shuffle_order_.size()) {
-            if (repeat_mode_ == RepeatMode::Playlist) {
-                // Reshuffle and wrap.
-                ensure_shuffle_order_locked();
-                shuffle_pos_ = 0;
-                if (!shuffle_order_.empty()) {
-                    current_index_ = shuffle_order_[0];
-                    return current_index_;
-                }
-            }
-            shuffle_pos_ = shuffle_order_.size(); // clamp at end
-            return std::nullopt;
+        if (shuffle_dirty_ || shuffle_order_.empty()) {
+            ensure_shuffle_order_locked();
         }
-        current_index_ = shuffle_order_[shuffle_pos_];
-        return current_index_;
+        if (shuffle_order_.empty()) return std::nullopt;
+
+        // Advance the shuffle cursor.
+        if (shuffle_pos_ + 1 < shuffle_order_.size()) {
+            ++shuffle_pos_;
+            current_index_ = shuffle_order_[shuffle_pos_];
+            return current_index_;
+        }
+
+        if (repeat_mode_ == RepeatMode::Playlist) {
+            // Start a fresh permutation on every wrap so repeat-all does not
+            // replay the same shuffle order forever. The current track is
+            // anchored at position 0, so resume from position 1.
+            shuffle_dirty_ = true;
+            ensure_shuffle_order_locked();
+            if (shuffle_order_.empty()) return std::nullopt;
+            shuffle_pos_ = shuffle_order_.size() > 1 ? 1 : 0;
+            current_index_ = shuffle_order_[shuffle_pos_];
+            return current_index_;
+        }
+
+        shuffle_pos_ = shuffle_order_.size(); // clamp past the end
+        return std::nullopt;
     }
 
     // Sequential mode.
@@ -200,23 +219,27 @@ std::optional<size_t> QueueManager::previous_index() {
     }
 
     if (shuffle_) {
-        ensure_shuffle_order_locked();
+        if (shuffle_dirty_ || shuffle_order_.empty()) {
+            ensure_shuffle_order_locked();
+        }
         if (shuffle_order_.empty()) return std::nullopt;
+
         // Rewind the shuffle cursor.
         if (shuffle_pos_ > 0) {
             --shuffle_pos_;
             current_index_ = shuffle_order_[shuffle_pos_];
             return current_index_;
         }
+
         if (repeat_mode_ == RepeatMode::Playlist) {
-            // Wrap to the end of the reshuffled order.
+            // Wrap to the end of a fresh permutation. The current track is
+            // anchored at position 0, so start from the last position.
+            shuffle_dirty_ = true;
             ensure_shuffle_order_locked();
-            shuffle_pos_ = shuffle_order_.size();
-            if (!shuffle_order_.empty()) {
-                --shuffle_pos_;
-                current_index_ = shuffle_order_[shuffle_pos_];
-                return current_index_;
-            }
+            if (shuffle_order_.empty()) return std::nullopt;
+            shuffle_pos_ = shuffle_order_.size() - 1;
+            current_index_ = shuffle_order_[shuffle_pos_];
+            return current_index_;
         }
         return std::nullopt;
     }

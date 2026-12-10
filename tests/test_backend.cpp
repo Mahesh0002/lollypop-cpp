@@ -92,6 +92,36 @@ TEST_F(BackendTest, PlaybackModes) {
     EXPECT_FALSE(backend->get_repeat());
 }
 
+TEST_F(BackendTest, PlaybackModeInteractions) {
+    backend->set_repeat(false);
+    backend->set_repeat_one(false);
+
+    // Enabling repeat-all followed by "repeat-one off" (as remote clients
+    // often send the pair) must not clear repeat-all.
+    backend->set_repeat(true);
+    backend->set_repeat_one(false);
+    EXPECT_TRUE(backend->get_repeat());
+    EXPECT_FALSE(backend->get_repeat_one());
+
+    // Disabling repeat-all while repeat-one is active must leave repeat-one on.
+    backend->set_repeat_one(true);
+    EXPECT_TRUE(backend->get_repeat_one());
+    backend->set_repeat(false);
+    EXPECT_FALSE(backend->get_repeat());
+    EXPECT_TRUE(backend->get_repeat_one());
+
+    // Enabling repeat-all switches the mode instead of stacking both.
+    backend->set_repeat(true);
+    EXPECT_TRUE(backend->get_repeat());
+    EXPECT_FALSE(backend->get_repeat_one());
+
+    // Clearing both flags (MPRIS LoopStatus=None) ends with no repeat mode.
+    backend->set_repeat(false);
+    backend->set_repeat_one(false);
+    EXPECT_FALSE(backend->get_repeat());
+    EXPECT_FALSE(backend->get_repeat_one());
+}
+
 TEST_F(BackendTest, Callbacks) {
     bool track_changed = false;
     bool position_changed = false;

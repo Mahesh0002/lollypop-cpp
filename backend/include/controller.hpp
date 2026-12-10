@@ -464,7 +464,6 @@ private:
     // PLAYING->PAUSED pipeline transition.
     bool pausing_ = false;
     double volume_ = 0.7;
-    bool repeat_one_ = false;
     Track current_track_;
     double position_ = 0.0;
     double duration_ = 0.0;
