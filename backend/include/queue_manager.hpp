@@ -59,6 +59,10 @@ public:
     // Accessors
     const std::deque<std::string>& queue() const { return queue_; }
     const std::deque<std::string>& play_next() const { return play_next_; }
+
+    // Queue in the order tracks will play. With shuffle enabled this is the
+    // current shuffle permutation, otherwise the normal queue order.
+    std::vector<std::string> playback_order();
     size_t current_index() const { return current_index_; }
     bool is_empty() const { return queue_.empty() && play_next_.empty(); }
     bool has_index(size_t index) const { return index < queue_.size(); }

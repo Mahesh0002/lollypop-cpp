@@ -2571,6 +2571,10 @@ std::vector<std::string> BackendController::get_queue() const {
     return std::vector<std::string>(dq.begin(), dq.end());
 }
 
+std::vector<std::string> BackendController::get_queue_view() const {
+    return queue_manager_->playback_order();
+}
+
 size_t BackendController::get_queue_index() const {
     return queue_manager_->current_index();
 }
@@ -2674,6 +2678,8 @@ void BackendController::set_shuffle(bool enabled) {
     }
     sync_mpris_capabilities();
     emit_shuffle_changed(enabled);
+    // The queue view follows the shuffle permutation, so rebuild it too.
+    emit_queue_changed();
 }
 
 void BackendController::set_repeat(bool enabled) {

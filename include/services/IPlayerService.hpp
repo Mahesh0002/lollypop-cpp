@@ -31,6 +31,7 @@ public:
     virtual double get_duration() const = 0;
     virtual double get_volume() const = 0;
     virtual std::vector<std::string> get_queue() const = 0;
+    virtual std::vector<std::string> get_queue_view() const = 0;
     virtual size_t get_queue_index() const = 0;
 
     virtual bool get_shuffle() const = 0;

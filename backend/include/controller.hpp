@@ -219,6 +219,7 @@ public:
     double get_position() const;
     double get_duration() const;
     std::vector<std::string> get_queue() const;
+    std::vector<std::string> get_queue_view() const;
     size_t get_queue_index() const;
 
     // Playback source selection

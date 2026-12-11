@@ -283,6 +283,20 @@ void QueueManager::set_shuffle(bool enabled) {
     shuffle_pos_ = 0;
 }
 
+std::vector<std::string> QueueManager::playback_order() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (shuffle_ && !queue_.empty()) {
+        ensure_shuffle_order_locked();
+        std::vector<std::string> ordered;
+        ordered.reserve(shuffle_order_.size());
+        for (size_t index : shuffle_order_) {
+            if (index < queue_.size()) ordered.push_back(queue_[index]);
+        }
+        if (ordered.size() == queue_.size()) return ordered;
+    }
+    return std::vector<std::string>(queue_.begin(), queue_.end());
+}
+
 void QueueManager::set_repeat(RepeatMode mode) {
     std::lock_guard<std::mutex> lock(mutex_);
     repeat_mode_ = mode;

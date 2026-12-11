@@ -346,7 +346,7 @@ void FullscreenPlayer::sync_from_backend() {
     set_shuffle(backend->get_shuffle());
     set_repeat(backend->get_repeat());
     set_repeat_one(backend->get_repeat_one());
-    set_queue(backend->get_queue());
+    set_queue(backend->get_queue_view());
     set_playing(backend->is_playing());
 }
 

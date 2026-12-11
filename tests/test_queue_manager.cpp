@@ -154,10 +154,11 @@ TEST_F(QueueManagerTest, ShuffleRepeatPlaylistFreshCyclePerWrap) {
     EXPECT_EQ(first_cycle.size(), 5u);
 
     // Crossing the wrap must not replay the track that just played, and the
-    // next full cycle must still visit every track exactly once.
+    // new cycle must still visit every track exactly once. The track playing
+    // when the wrap happens anchors position 0 of the fresh permutation.
     size_t previous = qm.current_index();
-    std::set<size_t> second_cycle;
-    for (int i = 0; i < 5; ++i) {
+    std::set<size_t> second_cycle{previous};
+    for (int i = 0; i < 4; ++i) {
         auto next = qm.next_index();
         ASSERT_TRUE(next.has_value()) << "run " << i;
         EXPECT_NE(*next, previous) << "run " << i;
@@ -165,6 +166,31 @@ TEST_F(QueueManagerTest, ShuffleRepeatPlaylistFreshCyclePerWrap) {
         previous = *next;
     }
     EXPECT_EQ(second_cycle.size(), 5u);
+}
+
+TEST_F(QueueManagerTest, PlaybackOrderFollowsShufflePermutation) {
+    qm.set_queue({"a", "b", "c", "d", "e"}, 2);
+    const auto normal = qm.playback_order();
+    ASSERT_EQ(normal.size(), 5u);
+    EXPECT_EQ(normal[2], "c");
+
+    qm.set_shuffle(true);
+    const auto shuffled = qm.playback_order();
+    ASSERT_EQ(shuffled.size(), 5u);
+    // The currently playing track anchors the start of the view.
+    EXPECT_EQ(shuffled.front(), "c");
+    // The view contains every queue track exactly once.
+    EXPECT_EQ(std::set<std::string>(shuffled.begin(), shuffled.end()).size(),
+              5u);
+
+    // Playback follows the displayed order: the first Next is the second row.
+    const auto next = qm.next_index();
+    ASSERT_TRUE(next.has_value());
+    EXPECT_EQ(qm.queue()[*next], shuffled[1]);
+
+    // Turning shuffle off restores the normal queue order.
+    qm.set_shuffle(false);
+    EXPECT_EQ(qm.playback_order(), normal);
 }
 
 TEST_F(QueueManagerTest, EnqueuePlayNext) {

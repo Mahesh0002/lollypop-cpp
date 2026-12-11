@@ -821,6 +821,15 @@ void RightNowPlaying::populate_queue(
         }
     }
 
+    std::string current_id;
+    bool playing = false;
+    if (main_window_) {
+        if (IPlayerService* backend = main_window_->get_backend()) {
+            current_id = backend->get_current_track().id;
+            playing = backend->is_playing();
+        }
+    }
+
     queue_rows_.reserve(queue_track_ids.size());
     for (size_t i = 0; i < queue_track_ids.size(); ++i) {
         const std::string& requested_id = queue_track_ids[i];
@@ -905,6 +914,10 @@ void RightNowPlaying::populate_queue(
                     {action_track_id});
             }
         });
+
+        if (!current_id.empty() && track_id == current_id) {
+            row->set_playing(playing);
+        }
 
         GtkWidget* row_widget = row->get_widget();
         gtk_widget_add_css_class(row_widget, "right-panel-queue-row");
