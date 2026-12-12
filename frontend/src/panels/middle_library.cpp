@@ -22,6 +22,8 @@
 #include "ui/pages/LikedMusicPage.hpp"
 #include "ui/pages/AlbumDetailPage.hpp"
 #include "ui/pages/ArtistDetailPage.hpp"
+#include "ui/pages/PlaylistDetailPage.hpp"
+#include "ui/pages/SettingsPage.hpp"
 #include "ui/pages/SearchResultsPage.hpp"
 #include "ui/components/HomePage.hpp"
 #include "ui/theme/ThemeManager.hpp"
@@ -288,6 +290,10 @@ void MiddleLibrary::ensure_page(const std::string& page_id) {
         page = std::make_unique<ArtistDetailPage>(main_window_, library_service_);
     } else if (page_id == "genre_detail") {
         page = std::make_unique<GenreDetailPage>(main_window_, library_service_);
+    } else if (page_id == "playlist_detail") {
+        page = std::make_unique<PlaylistDetailPage>(main_window_, library_service_);
+    } else if (page_id == "settings") {
+        page = std::make_unique<SettingsPage>(main_window_, library_service_);
     }
 
     if (!page) return;
@@ -400,6 +406,10 @@ void MiddleLibrary::apply_history_entry(const HistoryEntry& entry,
         if (auto* detail = dynamic_cast<GenreDetailPage*>(it->second.get())) {
             detail->set_genre(entry.param);
         }
+    } else if (entry.page_id == "playlist_detail") {
+        if (auto* detail = dynamic_cast<PlaylistDetailPage*>(it->second.get())) {
+            detail->set_playlist(entry.param);
+        }
     } else if (entry.page_id == "songs") {
         if (auto* songs = dynamic_cast<SongsPage*>(it->second.get())) {
             songs->set_genre_filter(entry.param);
@@ -503,6 +513,16 @@ void MiddleLibrary::update_palette_for_active_page() {
         }
     }
     theme->set_artwork_tint_from_path(artwork_path);
+}
+
+void MiddleLibrary::open_playlist_detail(const std::string& playlist_id) {
+    ensure_page("playlist_detail");
+    if (auto it = pages_.find("playlist_detail"); it != pages_.end()) {
+        if (auto* detail = dynamic_cast<PlaylistDetailPage*>(it->second.get())) {
+            detail->set_playlist(playlist_id);
+        }
+    }
+    navigate_to_page("playlist_detail", true, playlist_id);
 }
 
 void MiddleLibrary::open_album_detail(const std::string& album_id) {

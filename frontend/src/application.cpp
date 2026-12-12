@@ -50,6 +50,19 @@ std::size_t load_accent_preset() {
     return index;
 }
 
+double load_font_scale() {
+    GKeyFile* key_file = g_key_file_new();
+    double scale = 0.0;
+    const std::string path = theme_config_path();
+    if (g_key_file_load_from_file(key_file, path.c_str(), G_KEY_FILE_NONE,
+                                  nullptr)) {
+        scale = g_key_file_get_double(key_file, kThemeConfigGroup,
+                                      "font_scale", nullptr);
+    }
+    g_key_file_unref(key_file);
+    return scale;
+}
+
 void save_accent_preset(std::size_t index) {
     const std::string dir =
         std::string(g_get_user_config_dir()) + "/" + kThemeConfigDir;
@@ -220,6 +233,9 @@ void Application::on_startup() {
         apply_accent_seed();
     });
     apply_accent_seed();
+    if (const double font_scale = load_font_scale(); font_scale > 0.0) {
+        theme_manager_->set_font_scale(font_scale);
+    }
 }
 
 void Application::apply_accent_seed() {

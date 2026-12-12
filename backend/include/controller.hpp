@@ -13,6 +13,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 #include <functional>
 #include <memory>
@@ -104,6 +105,11 @@ public:
     // Genre queries
     std::vector<std::string> get_all_genres();
     std::vector<Track> get_tracks_by_genre(const std::string& genre);
+    std::vector<std::pair<std::string, int>> get_genre_track_counts() override;
+    std::vector<std::string> get_library_roots() override;
+    bool add_library_root(const std::string& path) override;
+    bool remove_library_root(const std::string& path) override;
+    void rescan_library() override;
 
     // Artwork paths
     std::string get_artwork_path_for_track(const std::string& track_id);

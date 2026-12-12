@@ -10,6 +10,7 @@
 
 #include <gtk/gtk.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -25,11 +26,17 @@ void show_add_to_playlist_dialog(GtkWindow* parent,
 
 void show_rename_playlist_dialog(GtkWindow* parent,
                                  ILibraryService* library,
-                                 const Playlist& playlist);
+                                 const Playlist& playlist,
+                                 std::function<void()> on_renamed = nullptr);
 
 void show_delete_playlist_dialog(GtkWindow* parent,
                                  ILibraryService* library,
                                  const Playlist& playlist);
+
+/// Standalone "new playlist" prompt; on_created runs after a successful create.
+void show_create_playlist_dialog(GtkWindow* parent,
+                                 ILibraryService* library,
+                                 std::function<void()> on_created = nullptr);
 
 } // namespace playlist_dialogs
 } // namespace lollypop

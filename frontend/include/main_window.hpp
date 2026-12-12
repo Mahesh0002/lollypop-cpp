@@ -75,6 +75,7 @@ private:
     GtkWidget* main_box_;
     GtkWidget* content_stack_;
     GtkWidget* content_grid_;
+    GSimpleActionGroup* menu_action_group_ = nullptr;  // "win." actions, owned by window_
 
     // Four panels
     std::unique_ptr<AppleSidebar> left_sidebar_;
@@ -91,6 +92,9 @@ private:
 
     void setup_window();
     void setup_toolbar();
+    void show_shortcuts_dialog();
+    static void on_menu_action(GSimpleAction* action, GVariant* parameter,
+                               gpointer user_data);
     void setup_layout();
     void setup_css();
     void connect_signals();

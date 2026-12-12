@@ -124,6 +124,7 @@ void BottomPlayback::create_row() {
     g_signal_connect(prev_button_, "clicked", G_CALLBACK(on_prev_clicked), this);
     gtk_accessible_update_property(GTK_ACCESSIBLE(prev_button_),
                                    GTK_ACCESSIBLE_PROPERTY_LABEL, "Previous track", -1);
+    gtk_widget_set_tooltip_text(prev_button_, "Previous track");
     gtk_widget_set_margin_start(prev_button_, 4);
     gtk_widget_set_margin_end(prev_button_, 2);
     gtk_widget_set_size_request(prev_button_, 36, 36);
@@ -141,6 +142,7 @@ void BottomPlayback::create_row() {
     g_signal_connect(next_button_, "clicked", G_CALLBACK(on_next_clicked), this);
     gtk_accessible_update_property(GTK_ACCESSIBLE(next_button_),
                                    GTK_ACCESSIBLE_PROPERTY_LABEL, "Next track", -1);
+    gtk_widget_set_tooltip_text(next_button_, "Next track");
     gtk_widget_set_margin_start(next_button_, 2);
     gtk_widget_set_margin_end(next_button_, 4);
     gtk_widget_set_size_request(next_button_, 36, 36);
@@ -207,6 +209,7 @@ void BottomPlayback::create_right_section() {
         gtk_accessible_update_property(GTK_ACCESSIBLE(button),
                                        GTK_ACCESSIBLE_PROPERTY_LABEL,
                                        acc_label, -1);
+        gtk_widget_set_tooltip_text(button, acc_label);
         gtk_widget_set_size_request(button, 30, 30);
         gtk_widget_set_visible(button, TRUE);
         return button;
@@ -233,6 +236,7 @@ void BottomPlayback::create_right_section() {
     gtk_accessible_update_property(GTK_ACCESSIBLE(pip_button_),
                                    GTK_ACCESSIBLE_PROPERTY_LABEL,
                                    "Picture-in-picture", -1);
+    gtk_widget_set_tooltip_text(pip_button_, "Picture-in-picture");
     gtk_widget_set_margin_end(pip_button_, 4);
     gtk_widget_set_size_request(pip_button_, 30, 30);
     gtk_widget_set_visible(pip_button_, TRUE);

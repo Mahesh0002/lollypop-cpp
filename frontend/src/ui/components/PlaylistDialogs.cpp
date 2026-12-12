@@ -27,6 +27,7 @@ struct RenameContext {
     ILibraryService* library;
     std::string playlist_id;
     GtkWidget* entry;
+    std::function<void()> on_renamed;
 };
 
 struct DeleteContext {
@@ -86,15 +87,18 @@ void on_rename_response(GtkDialog* dialog, gint response, gpointer user_data) {
         return;
     }
 
+    bool renamed = false;
     if (response == GTK_RESPONSE_ACCEPT) {
         const std::string name = gtk_editable_get_text(GTK_EDITABLE(ctx->entry));
         if (!name.empty()) {
-            ctx->library->rename_playlist(ctx->playlist_id, name);
+            renamed = ctx->library->rename_playlist(ctx->playlist_id, name);
         }
     }
 
+    auto callback = std::move(ctx->on_renamed);
     close_dialog(dialog);
     delete ctx;
+    if (renamed && callback) callback();
 }
 
 void on_delete_response(GtkDialog* dialog, gint response, gpointer user_data) {
@@ -174,7 +178,8 @@ void show_add_to_playlist_dialog(GtkWindow* parent,
 
 void show_rename_playlist_dialog(GtkWindow* parent,
                                  ILibraryService* library,
-                                 const Playlist& playlist) {
+                                 const Playlist& playlist,
+                                 std::function<void()> on_renamed) {
     if (!library || playlist.id.empty()) return;
 
     GtkWidget* dialog = create_dialog("Rename Playlist", parent, "_Rename");
@@ -194,7 +199,8 @@ void show_rename_playlist_dialog(GtkWindow* parent,
 
     attach_box(dialog, box);
 
-    auto* ctx = new RenameContext{library, playlist.id, entry};
+    auto* ctx = new RenameContext{library, playlist.id, entry,
+                                  std::move(on_renamed)};
     g_signal_connect(dialog, "response", G_CALLBACK(on_rename_response), ctx);
     gtk_window_present(GTK_WINDOW(dialog));
 }
@@ -221,6 +227,57 @@ void show_delete_playlist_dialog(GtkWindow* parent,
     auto* ctx = new DeleteContext{library, playlist.id};
     g_signal_connect(dialog, "response", G_CALLBACK(on_delete_response), ctx);
     gtk_window_present(GTK_WINDOW(dialog));
+}
+
+struct CreateContext {
+    ILibraryService* library;
+    GtkWidget* entry;
+    std::function<void()> on_created;
+};
+
+void on_create_response(GtkDialog* dialog, gint response, gpointer user_data) {
+    auto* ctx = static_cast<CreateContext*>(user_data);
+    if (!ctx) {
+        close_dialog(dialog);
+        return;
+    }
+    bool created = false;
+    if (response == GTK_RESPONSE_ACCEPT) {
+        const std::string name = gtk_editable_get_text(GTK_EDITABLE(ctx->entry));
+        if (!name.empty()) created = ctx->library->create_playlist(name);
+    }
+    auto callback = std::move(ctx->on_created);
+    close_dialog(dialog);
+    delete ctx;
+    if (created && callback) callback();
+}
+
+void show_create_playlist_dialog(GtkWindow* parent,
+                                 ILibraryService* library,
+                                 std::function<void()> on_created) {
+    if (!library) return;
+
+    GtkWidget* dialog = create_dialog("New Playlist", parent, "_Create");
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+
+    GtkWidget* prompt = gtk_label_new("Playlist name:");
+    gtk_label_set_xalign(GTK_LABEL(prompt), 0.0);
+    gtk_widget_set_halign(prompt, GTK_ALIGN_START);
+    gtk_widget_set_visible(prompt, TRUE);
+    gtk_box_append(GTK_BOX(box), prompt);
+
+    GtkWidget* entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "e.g. Road trip");
+    gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+    gtk_widget_set_visible(entry, TRUE);
+    gtk_box_append(GTK_BOX(box), entry);
+
+    attach_box(dialog, box);
+
+    auto* ctx = new CreateContext{library, entry, std::move(on_created)};
+    g_signal_connect(dialog, "response", G_CALLBACK(on_create_response), ctx);
+    gtk_window_present(GTK_WINDOW(dialog));
+    gtk_widget_grab_focus(entry);
 }
 
 } // namespace playlist_dialogs

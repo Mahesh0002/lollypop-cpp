@@ -76,6 +76,7 @@ static void lollypop_log_handler(const gchar* log_domain,
 }
 
 int main(int argc, char** argv) {
+    lollypop::init_i18n();
     // Initialize internationalization
     lollypop::init_i18n();
 

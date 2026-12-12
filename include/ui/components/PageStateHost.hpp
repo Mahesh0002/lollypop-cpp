@@ -58,6 +58,15 @@ public:
         gtk_widget_set_visible(content, TRUE);
     }
 
+    /// Optional empty-state call-to-action (e.g. "New playlist").
+    void set_empty_action(const std::string& label,
+                          std::function<void()> callback) {
+        empty_->set_action(label, std::move(callback));
+    }
+    void set_empty_action_visible(bool visible) {
+        empty_->set_action_visible(visible);
+    }
+
     void show_content() {
         set_visible(content_, TRUE);
         set_visible(empty_->get_widget(), FALSE);

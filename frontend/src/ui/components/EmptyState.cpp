@@ -48,4 +48,32 @@ void EmptyState::setup(const std::string& icon_name,
     gtk_box_append(GTK_BOX(widget_.get()), desc_label);
 }
 
+void EmptyState::set_action(const std::string& label,
+                            std::function<void()> callback) {
+    action_callback_ = std::move(callback);
+    if (!action_button_) {
+        action_button_.reset(gtk_button_new_with_label(label.c_str()));
+        g_object_ref_sink(action_button_.get());
+        gtk_widget_add_css_class(action_button_.get(), "empty-state-action");
+        gtk_widget_set_halign(action_button_.get(), GTK_ALIGN_CENTER);
+        g_signal_connect(action_button_.get(), "clicked",
+                         G_CALLBACK(on_action_clicked), this);
+        gtk_box_append(GTK_BOX(widget_.get()), action_button_.get());
+    } else {
+        gtk_button_set_label(GTK_BUTTON(action_button_.get()), label.c_str());
+    }
+    gtk_widget_set_visible(action_button_.get(), TRUE);
+}
+
+void EmptyState::set_action_visible(bool visible) {
+    if (action_button_) {
+        gtk_widget_set_visible(action_button_.get(), visible ? TRUE : FALSE);
+    }
+}
+
+void EmptyState::on_action_clicked(GtkButton* /*button*/, gpointer user_data) {
+    auto* self = static_cast<EmptyState*>(user_data);
+    if (self && self->action_callback_) self->action_callback_();
+}
+
 } // namespace lollypop

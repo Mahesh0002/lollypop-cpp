@@ -11,6 +11,7 @@
 #include <gtk/gtk.h>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #include <mutex>
 
@@ -72,9 +73,11 @@ private:
 
     PageStateHost host_;
     std::unique_ptr<GtkWidget, WidgetDeleter> widget_;  // Box (content: header + ListBox)
-    std::unique_ptr<GtkWidget, WidgetDeleter> header_box_;  // sticky sort row
-    std::unique_ptr<GtkWidget, WidgetDeleter> filter_box_;  // scrolls with list
+    std::unique_ptr<GtkWidget, WidgetDeleter> header_box_;  // sticky: filter row + sort row
+    std::unique_ptr<GtkWidget, WidgetDeleter> filter_box_;  // inside header_box_ (sticky)
     std::unique_ptr<GtkWidget, WidgetDeleter> columns_box_;  // sortable column labels
+    // Resizable sort-header buttons in display order (owned by columns_box_).
+    std::vector<std::pair<GtkWidget*, TrackColumnRole>> header_columns_;
     std::unique_ptr<GtkWidget, WidgetDeleter> list_box_;
 
     MainWindow* main_window_;
@@ -85,9 +88,17 @@ private:
     bool sort_ascending_ = true;
     std::string genre_filter_;
     ColumnVisibility visible_columns_;
-    GtkWidget* genre_dropdown_ = nullptr;
-    guint genre_handler_id_ = 0;
-    bool updating_genre_dropdown_ = false;
+    // Genre picker: menu button + popover (search entry + counted rows).
+    // All owned by filter_box_/the popover, hence raw pointers.
+    GtkWidget* genre_button_ = nullptr;
+    GtkWidget* genre_button_label_ = nullptr;
+    GtkWidget* genre_popover_ = nullptr;
+    GtkWidget* genre_search_ = nullptr;
+    GtkWidget* genre_list_ = nullptr;
+    GtkWidget* genre_clear_button_ = nullptr;
+    GtkWidget* genre_count_label_ = nullptr;
+    GSimpleActionGroup* columns_group_ = nullptr;  // owned by column menu button
+    int genre_total_tracks_ = 0;
     uint64_t generation_ = 0;
     bool loading_ = false;
     size_t loaded_count_ = 0;
@@ -99,7 +110,15 @@ private:
     std::mutex ids_mutex_;
 
     void setup_ui();
-    void create_header(GtkWidget* main_box);
+    void create_header();
+    void rebuild_genre_filter();
+    void refresh_genre_rows();
+    void apply_genre_search();
+    GtkWidget* make_genre_row(const std::string& value, const std::string& label,
+                              int count);
+    void update_filter_controls();
+    void load_songs_state();
+    void save_songs_state();
     void rebuild_header_columns();
     void add_column_menu_button(GtkWidget* box);
     TrackRowOptions row_options() const;
@@ -111,15 +130,23 @@ private:
     void on_track_played(const Track& track);
     void on_track_liked(const Track& track, bool liked);
 
-    static void on_sort_column_clicked(GtkGestureClick* gesture, int n_press,
-                                       double x, double y, gpointer user_data);
-    static gboolean on_sort_column_key(GtkEventControllerKey* controller,
-                                       guint keyval, guint keycode,
-                                       GdkModifierType state,
-                                       gpointer user_data);
-    static void on_column_toggled(GtkCheckButton* check, gpointer user_data);
+    static void on_sort_column_clicked(GtkButton* button, gpointer user_data);
+    static void on_column_resize_begin(GtkGestureDrag* gesture, double start_x,
+                                       double start_y, gpointer user_data);
+    static void on_column_resize_update(GtkGestureDrag* gesture,
+                                        double offset_x, double offset_y,
+                                        gpointer user_data);
+    static void on_column_resize_end(GtkGestureDrag* gesture, double offset_x,
+                                     double offset_y, gpointer user_data);
+    static void on_column_resize_motion(GtkEventControllerMotion* controller,
+                                        double x, double y, gpointer user_data);
+    static void on_column_action(GSimpleAction* action, GVariant* parameter,
+                                 gpointer user_data);
     static void on_scroll_changed(GtkAdjustment* adjustment, gpointer user_data);
-    static void on_genre_changed(GtkDropDown* dropdown, gpointer user_data);
+    static void on_genre_row_clicked(GtkButton* button, gpointer user_data);
+    static void on_genre_search_changed(GtkSearchEntry* entry, gpointer user_data);
+    static void on_genre_popover_shown(GtkWidget* widget, gpointer user_data);
+    static void on_genre_clear_clicked(GtkButton* button, gpointer user_data);
 };
 
 } // namespace lollypop

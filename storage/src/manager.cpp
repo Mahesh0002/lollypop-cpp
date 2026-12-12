@@ -895,7 +895,7 @@ std::vector<Track> StorageManager::get_tracks_by_artist(const std::string& artis
 std::vector<Track> StorageManager::get_tracks_by_genre(const std::string& genre) {
     std::vector<Track> tracks;
     std::string sql_str = std::string("SELECT ") + kTrackColumnsQualified +
-        " FROM tracks WHERE tracks.genre = ? "
+        " FROM tracks WHERE LOWER(TRIM(tracks.genre)) = LOWER(TRIM(?)) "
         "ORDER BY tracks.artist, tracks.album, tracks.track_number;";
     const char* sql = sql_str.c_str();
     sqlite3_stmt* stmt;
@@ -1311,8 +1311,8 @@ Playlist StorageManager::get_playlist(const std::string& playlist_id) {
 std::vector<std::string> StorageManager::get_all_genres() {
     std::vector<std::string> genres;
     const char* sql =
-        "SELECT DISTINCT genre FROM tracks "
-        "WHERE genre IS NOT NULL AND TRIM(genre) <> '' ORDER BY genre;";
+        "SELECT DISTINCT TRIM(genre) FROM tracks "
+        "WHERE genre IS NOT NULL AND TRIM(genre) <> '' ORDER BY LOWER(genre);";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
         while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -1321,6 +1321,24 @@ std::vector<std::string> StorageManager::get_all_genres() {
         sqlite3_finalize(stmt);
     }
     return genres;
+}
+
+std::vector<std::pair<std::string, int>> StorageManager::get_genre_track_counts() {
+    std::vector<std::pair<std::string, int>> counts;
+    // Case/whitespace variants of one genre merge into a single picker entry.
+    const char* sql =
+        "SELECT TRIM(genre) AS g, COUNT(*) FROM tracks "
+        "WHERE genre IS NOT NULL AND TRIM(genre) <> '' "
+        "GROUP BY LOWER(TRIM(genre)) ORDER BY LOWER(g);";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            counts.emplace_back(column_text(stmt, 0),
+                                static_cast<int>(sqlite3_column_int(stmt, 1)));
+        }
+        sqlite3_finalize(stmt);
+    }
+    return counts;
 }
 
 std::vector<std::string> StorageManager::get_genre_descendants(const std::string& genre) {
@@ -1385,13 +1403,13 @@ std::vector<Track> StorageManager::get_tracks_paginated(int limit,
     if (last_id.empty()) {
         sql = "SELECT " + cols + " FROM tracks";
         if (!genre_filter.empty()) {
-            sql += " WHERE tracks.genre = ?";
+            sql += " WHERE LOWER(TRIM(tracks.genre)) = LOWER(TRIM(?))";
         }
         sql += " ORDER BY " + column + ", id LIMIT ?;";
     } else {
         std::string where_clause;
         if (!genre_filter.empty()) {
-            where_clause = "WHERE tracks.genre = ? AND (";
+            where_clause = "WHERE LOWER(TRIM(tracks.genre)) = LOWER(TRIM(?)) AND (";
         } else {
             where_clause = "WHERE (";
         }

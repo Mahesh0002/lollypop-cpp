@@ -12,6 +12,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "types.hpp"
@@ -59,6 +60,26 @@ public:
     // --- Genres ---
     virtual std::vector<std::string> get_all_genres() = 0;
     virtual std::vector<Track> get_tracks_by_genre(const std::string& genre) = 0;
+    /// (genre, track count) pairs for pickers. Default derives from the
+    /// queries above; backends with a database override with one GROUP BY.
+    virtual std::vector<std::pair<std::string, int>> get_genre_track_counts() {
+        std::vector<std::pair<std::string, int>> counts;
+        for (const auto& genre : get_all_genres()) {
+            counts.emplace_back(
+                genre, static_cast<int>(get_tracks_by_genre(genre).size()));
+        }
+        return counts;
+    }
+
+    // --- Library roots / rescanning (Settings) ---
+    /// Folders the library was scanned from. Empty when unsupported (mock).
+    virtual std::vector<std::string> get_library_roots() { return {}; }
+    /// Register a folder and start scanning it. False when unsupported.
+    virtual bool add_library_root(const std::string& /*path*/) { return false; }
+    /// Unregister a folder (already-scanned tracks are kept).
+    virtual bool remove_library_root(const std::string& /*path*/) { return false; }
+    /// Rescan every registered root. No-op when unsupported.
+    virtual void rescan_library() {}
 
     // --- Tracks ---
     virtual std::vector<Track> get_all_tracks() = 0;

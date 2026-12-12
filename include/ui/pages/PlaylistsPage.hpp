@@ -39,6 +39,7 @@ private:
         }
     };
     PageStateHost host_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> root_;
     std::unique_ptr<GtkWidget, WidgetDeleter> grid_;
 
     MainWindow* main_window_;
@@ -49,6 +50,9 @@ private:
     void populate(const std::vector<Playlist>& playlists);
     void on_playlist_clicked(const Playlist& playlist);
     void on_playlist_played(const Playlist& playlist);
+    void on_new_playlist();
+
+    static void on_new_playlist_clicked(GtkButton* button, gpointer user_data);
 };
 
 } // namespace lollypop

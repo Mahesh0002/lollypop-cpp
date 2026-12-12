@@ -111,6 +111,52 @@ flowboxchild button {
     border-radius: 8px;
 }
 
+/* Unified face for composite controls: GtkDropDown/GtkMenuButton render
+ * their visible button as a child, so height and the glass surface must be
+ * applied (and kept in step) on that inner button, not on the root widget.
+ * Matches .songs-genre-filter/.songs-column-menu/.main-header-menu in
+ * style.css, which this provider outranks. */
+dropdown > button,
+menubutton > button {
+    min-height: 34px;
+    border-radius: 8px;
+}
+
+.songs-genre-filter > button,
+.songs-column-menu > button {
+    background-color: var(--glass-thin-bg);
+    border: 1px solid var(--glass-thin-border);
+    color: var(--text-secondary);
+}
+
+.songs-genre-filter > button:hover,
+.songs-genre-filter > button:active,
+.songs-genre-filter > button:checked,
+.songs-column-menu > button:hover,
+.songs-column-menu > button:active,
+.songs-column-menu > button:checked {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.songs-genre-filter > button:focus-visible,
+.songs-column-menu > button:focus-visible,
+.main-header-menu > button:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+}
+
+/* Flat sort-header buttons: compact 24px row, no button face. */
+.songs-column-header-button {
+    min-width: 0;
+    height: 24px;
+    min-height: 24px;
+    padding: 0;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
 /* Detail hero actions are wide rectangular buttons with modest corner
    rounding — never the fully round pill some themes apply to text buttons.
    These live in the highest-priority provider so older, more specific rules

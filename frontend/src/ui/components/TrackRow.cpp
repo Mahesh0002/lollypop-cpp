@@ -68,6 +68,25 @@ constexpr int kArtistShare = 30;
 constexpr int kAlbumShare = 25;
 constexpr int kTotalShare = kTitleShare + kArtistShare + kAlbumShare;
 
+int g_column_width_overrides[8] = {};
+
+int role_width_index(TrackColumnRole role) {
+    switch (role) {
+        case TrackColumnRole::Title: return 0;
+        case TrackColumnRole::Artist: return 1;
+        case TrackColumnRole::Album: return 2;
+        case TrackColumnRole::Year: return 3;
+        case TrackColumnRole::Genre: return 4;
+        case TrackColumnRole::DateAdded: return 5;
+        case TrackColumnRole::Duration: return 6;
+        case TrackColumnRole::PlayCount: return 7;
+        case TrackColumnRole::Fixed:
+        case TrackColumnRole::Favourite:
+            return -1;
+    }
+    return -1;
+}
+
 int role_index(TrackColumnRole role) {
     switch (role) {
         case TrackColumnRole::Title:  return 0;
@@ -153,7 +172,7 @@ void track_columns_measure(GtkWidget* widget, GtkOrientation orientation,
         nat_baseline = std::max(nat_baseline, child_nat_baseline);
     }
 
-    if (visible_children > 1) {
+    if (orientation == GTK_ORIENTATION_HORIZONTAL && visible_children > 1) {
         const int gaps = (visible_children - 1) * kColumnSpacing;
         min_size += gaps;
         nat_size += gaps;
@@ -197,21 +216,28 @@ void track_columns_allocate(GtkWidget* widget, int width, int height,
             // is wider than the 58px value column; letting it win would widen
             // only the header and shift every flexible column out of line
             // with the rows below.
+            const int override_width =
+                track_column_width_override(column_role(children[i]));
             switch (column_role(children[i])) {
                 case TrackColumnRole::Year:
-                    widths[i] = track_list_metrics::kYearWidth;
+                    widths[i] = override_width > 0
+                        ? override_width : track_list_metrics::kYearWidth;
                     break;
                 case TrackColumnRole::Genre:
-                    widths[i] = track_list_metrics::kGenreWidth;
+                    widths[i] = override_width > 0
+                        ? override_width : track_list_metrics::kGenreWidth;
                     break;
                 case TrackColumnRole::DateAdded:
-                    widths[i] = track_list_metrics::kDateAddedWidth;
+                    widths[i] = override_width > 0
+                        ? override_width : track_list_metrics::kDateAddedWidth;
                     break;
                 case TrackColumnRole::Duration:
-                    widths[i] = track_list_metrics::kDurationWidth;
+                    widths[i] = override_width > 0
+                        ? override_width : track_list_metrics::kDurationWidth;
                     break;
                 case TrackColumnRole::PlayCount:
-                    widths[i] = track_list_metrics::kPlayCountWidth;
+                    widths[i] = override_width > 0
+                        ? override_width : track_list_metrics::kPlayCountWidth;
                     break;
                 case TrackColumnRole::Favourite:
                     widths[i] = track_list_metrics::kLikeColumnWidth;
@@ -231,29 +257,61 @@ void track_columns_allocate(GtkWidget* widget, int width, int height,
 
     int available = width - fixed_total - gaps;
     int shares[3] = {0, 0, 0};
-    if (available > 0) {
-        const bool has_album = std::any_of(
-            children.begin(), children.end(), [](GtkWidget* child) {
-                return column_role(child) == TrackColumnRole::Album;
-            });
-        const bool has_artist = std::any_of(
-            children.begin(), children.end(), [](GtkWidget* child) {
-                return column_role(child) == TrackColumnRole::Artist;
-            });
-        if (has_album) {
-            shares[0] = available * kTitleShare / kTotalShare;
-            shares[1] = available * kArtistShare / kTotalShare;
-            shares[2] = available - shares[0] - shares[1];
-        } else if (has_artist) {
-            shares[0] = available * 40 / 100;
-            shares[1] = available - shares[0];
-        } else {
-            // Stacked title/artist rows have a single flexible child.
-            shares[0] = available;
+    const bool has_flex[3] = {
+        std::any_of(children.begin(), children.end(), [](GtkWidget* child) {
+            return column_role(child) == TrackColumnRole::Title;
+        }),
+        std::any_of(children.begin(), children.end(), [](GtkWidget* child) {
+            return column_role(child) == TrackColumnRole::Artist;
+        }),
+        std::any_of(children.begin(), children.end(), [](GtkWidget* child) {
+            return column_role(child) == TrackColumnRole::Album;
+        })};
+    // Base proportional shares; custom-width columns (dragged on the Songs
+    // page) keep their width and the rest split what remains.
+    int base_shares[3] = {kTitleShare, kArtistShare, kAlbumShare};
+    if (!has_flex[2] && has_flex[1]) {
+        base_shares[0] = 40;
+        base_shares[1] = 60;
+    } else if (!has_flex[1] && !has_flex[2]) {
+        base_shares[0] = 100;
+    }
+    const TrackColumnRole flex_roles[3] = {TrackColumnRole::Title,
+                                           TrackColumnRole::Artist,
+                                           TrackColumnRole::Album};
+    int custom[3] = {0, 0, 0};
+    int custom_total = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (has_flex[i]) {
+            custom[i] = track_column_width_override(flex_roles[i]);
+            custom_total += custom[i];
         }
     }
+    const int remaining = available - custom_total;
+    int auto_share_total = 0;
     for (int i = 0; i < 3; ++i) {
-        shares[i] = std::max(shares[i], flex_minimum[i]);
+        if (has_flex[i] && custom[i] <= 0) auto_share_total += base_shares[i];
+    }
+    int auto_assigned = 0;
+    int last_auto = -1;
+    for (int i = 0; i < 3; ++i) {
+        if (!has_flex[i]) continue;
+        if (custom[i] > 0) {
+            shares[i] = custom[i];
+        } else {
+            shares[i] = (remaining > 0 && auto_share_total > 0)
+                ? remaining * base_shares[i] / auto_share_total : 0;
+            auto_assigned += shares[i];
+            last_auto = i;
+        }
+    }
+    if (last_auto >= 0 && remaining > 0) {
+        shares[last_auto] += remaining - auto_assigned;
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (custom[i] <= 0) {
+            shares[i] = std::max(shares[i], flex_minimum[i]);
+        }
     }
 
     int flex_total = shares[0] + shares[1] + shares[2];
@@ -262,6 +320,7 @@ void track_columns_allocate(GtkWidget* widget, int width, int height,
         int largest_excess = 0;
         for (int i = 0; i < 3; ++i) {
             const int excess = shares[i] - flex_minimum[i];
+            if (custom[i] > 0) continue;
             if (excess > largest_excess) {
                 largest_excess = excess;
                 largest = i;
@@ -269,6 +328,23 @@ void track_columns_allocate(GtkWidget* widget, int width, int height,
         }
         if (largest < 0) break;
         const int reduction = std::min(largest_excess, flex_total - available);
+        shares[largest] -= reduction;
+        flex_total -= reduction;
+    }
+    // Guarantee fit: never let flexible minimums push fixed columns (e.g.
+    // Favourite) past the right edge. Shrink flex columns toward a floor.
+    while (available >= 0 && flex_total > available) {
+        int largest = -1;
+        int largest_width = 40;
+        for (int i = 0; i < 3; ++i) {
+            if (has_flex[i] && shares[i] > largest_width) {
+                largest_width = shares[i];
+                largest = i;
+            }
+        }
+        if (largest < 0) break;
+        const int reduction =
+            std::min(shares[largest] - 40, flex_total - available);
         shares[largest] -= reduction;
         flex_total -= reduction;
     }
@@ -307,6 +383,16 @@ GtkLayoutManager* create_track_columns_layout() {
     return gtk_custom_layout_new(track_columns_request_mode,
                                  track_columns_measure,
                                  track_columns_allocate);
+}
+
+void set_track_column_width_override(TrackColumnRole role, int width) {
+    const int idx = role_width_index(role);
+    if (idx >= 0) g_column_width_overrides[idx] = std::max(0, width);
+}
+
+int track_column_width_override(TrackColumnRole role) {
+    const int idx = role_width_index(role);
+    return idx >= 0 ? g_column_width_overrides[idx] : 0;
 }
 
 TrackRow::TrackRow(MainWindow* main_window, const Track& track, int track_number,

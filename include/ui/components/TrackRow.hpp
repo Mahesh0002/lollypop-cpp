@@ -61,6 +61,12 @@ using QueueActionCallback = std::function<void(const Track&, const char* action)
 void set_track_column_role(GtkWidget* widget, TrackColumnRole role);
 GtkLayoutManager* create_track_columns_layout();
 
+/// Per-role column width overrides shared by every track-columns layout
+/// (Songs header + rows). Width <= 0 means "auto" (metric/proportional).
+/// Setters are expected on the UI thread; layouts re-read on allocation.
+void set_track_column_width_override(TrackColumnRole role, int width);
+int track_column_width_override(TrackColumnRole role);
+
 class TrackRow {
 public:
     using PlayCallback = std::function<void(const Track&)>;

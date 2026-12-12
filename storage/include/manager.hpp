@@ -6,6 +6,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 #include <optional>
 #include <memory>
@@ -105,6 +106,7 @@ public:
 
     // Genre operations
     std::vector<std::string> get_all_genres();
+    std::vector<std::pair<std::string, int>> get_genre_track_counts();
     std::vector<Track> get_tracks_by_genre(const std::string& genre);
 
     // Genre hierarchy (DAG)

@@ -8,12 +8,19 @@
 #include <libintl.h>
 #include <locale.h>
 
+#ifndef GETTEXT_PACKAGE
+#define GETTEXT_PACKAGE "lollypop-cpp"
+#endif
+#ifndef LOCALEDIR
+#define LOCALEDIR "/usr/share/locale"
+#endif
+
 namespace lollypop {
 
 // Initialize gettext for the application
 inline void init_i18n() {
     setlocale(LC_ALL, "");
-    bindtextdomain(GETTEXT_PACKAGE, "/usr/share/locale");
+    bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
     textdomain(GETTEXT_PACKAGE);
 }
 
@@ -36,6 +43,9 @@ inline const char* tr_plural(const char* msgid, const char* msgid_plural, unsign
 } // namespace lollypop
 
 // Convenience macros for use in source files
+#ifdef _
+#undef _
+#endif
 #define _(String) ::lollypop::tr(String)
 #define N_(String) (String)  // Mark for extraction but don't translate
 #define C_(Context, String) ::lollypop::tr_context(Context, String)

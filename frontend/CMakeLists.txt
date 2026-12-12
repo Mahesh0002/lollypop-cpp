@@ -50,7 +50,9 @@ set(FRONTEND_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/GenreDetailPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/GenresPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/LikedMusicPage.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/PlaylistDetailPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/PlaylistsPage.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SettingsPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SongsPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/theme/AccentColorManager.cpp
@@ -100,6 +102,8 @@ set(FRONTEND_HEADERS
     ${CMAKE_SOURCE_DIR}/include/ui/pages/LikedMusicPage.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/pages/PlaylistsPage.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/pages/SearchResultsPage.hpp
+    ${CMAKE_SOURCE_DIR}/include/ui/pages/PlaylistDetailPage.hpp
+    ${CMAKE_SOURCE_DIR}/include/ui/pages/SettingsPage.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/pages/SongsPage.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/theme/AccentColorManager.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/theme/ThemeManager.hpp

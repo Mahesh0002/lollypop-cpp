@@ -1,0 +1,292 @@
+/**
+ * Lollypop C++ - Settings Page Implementation
+ */
+
+#include "ui/pages/SettingsPage.hpp"
+#include "main_window.hpp"
+#include "ui/theme/ThemeManager.hpp"
+#include "util/safe_gtk.hpp"
+
+#include <gtk/gtk.h>
+
+#include <cstdio>
+#include <string>
+
+namespace lollypop {
+
+namespace {
+
+// Font scale persists in the same theme.ini that holds the accent preset
+// (application.cpp); Application restores it at startup.
+std::string theme_config_path() {
+    return std::string(g_get_user_config_dir()) + "/lollypop-cpp/theme.ini";
+}
+
+void save_font_scale(double scale) {
+    const std::string path = theme_config_path();
+    GKeyFile* key_file = g_key_file_new();
+    GError* error = nullptr;
+    g_key_file_load_from_file(key_file, path.c_str(), G_KEY_FILE_KEEP_COMMENTS,
+                              &error);
+    g_clear_error(&error);
+    g_key_file_set_double(key_file, "appearance", "font_scale", scale);
+    g_key_file_save_to_file(key_file, path.c_str(), nullptr);
+    g_key_file_unref(key_file);
+}
+
+GtkWidget* section_title(const char* text) {
+    GtkWidget* label = gtk_label_new(text);
+    gtk_widget_add_css_class(label, "settings-section-title");
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
+    gtk_widget_set_halign(label, GTK_ALIGN_START);
+    gtk_widget_set_margin_top(label, 12);
+    gtk_widget_set_visible(label, TRUE);
+    return label;
+}
+
+} // namespace
+
+SettingsPage::SettingsPage(MainWindow* main_window,
+                           ILibraryService* library_service)
+    : main_window_(main_window), library_service_(library_service) {
+    setup_ui();
+}
+
+void SettingsPage::setup_ui() {
+    root_.reset(gtk_box_new(GTK_ORIENTATION_VERTICAL, 12));
+    g_object_ref_sink(root_.get());
+    gtk_widget_add_css_class(root_.get(), "settings-page");
+    gtk_widget_set_margin_start(root_.get(), 24);
+    gtk_widget_set_margin_end(root_.get(), 24);
+    gtk_widget_set_margin_top(root_.get(), 16);
+    gtk_widget_set_margin_bottom(root_.get(), 24);
+    gtk_widget_set_hexpand(root_.get(), TRUE);
+    gtk_widget_set_visible(root_.get(), TRUE);
+
+    GtkWidget* title = gtk_label_new("Settings");
+    gtk_widget_add_css_class(title, "library-page-title");
+    gtk_label_set_xalign(GTK_LABEL(title), 0.0);
+    gtk_widget_set_halign(title, GTK_ALIGN_START);
+    gtk_widget_set_visible(title, TRUE);
+    safe_box_append(GTK_BOX(root_.get()), title);
+
+    // --- Appearance ---
+    safe_box_append(GTK_BOX(root_.get()), section_title("Appearance"));
+
+    GtkWidget* font_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_widget_set_visible(font_row, TRUE);
+
+    GtkWidget* font_label = gtk_label_new("Font size");
+    gtk_widget_add_css_class(font_label, "settings-row-label");
+    gtk_widget_set_visible(font_label, TRUE);
+    gtk_box_append(GTK_BOX(font_row), font_label);
+
+    font_scale_ = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0.7, 1.6, 0.05);
+    gtk_widget_add_css_class(font_scale_, "settings-font-scale");
+    gtk_scale_set_draw_value(GTK_SCALE(font_scale_), FALSE);
+    gtk_widget_set_hexpand(font_scale_, TRUE);
+    gtk_widget_set_valign(font_scale_, GTK_ALIGN_CENTER);
+    gtk_widget_set_visible(font_scale_, TRUE);
+    if (ThemeManager* theme =
+            main_window_ ? main_window_->get_theme_manager() : nullptr) {
+        gtk_range_set_value(GTK_RANGE(font_scale_), theme->get_font_scale());
+    } else {
+        gtk_range_set_value(GTK_RANGE(font_scale_), 1.0);
+    }
+    g_signal_connect(font_scale_, "value-changed",
+                     G_CALLBACK(on_font_scale_changed), this);
+    gtk_box_append(GTK_BOX(font_row), font_scale_);
+
+    font_scale_value_ = gtk_label_new("");
+    {
+        char text[16];
+        std::snprintf(text, sizeof(text), "%.0f%%",
+                      gtk_range_get_value(GTK_RANGE(font_scale_)) * 100.0);
+        gtk_label_set_text(GTK_LABEL(font_scale_value_), text);
+    }
+    gtk_widget_add_css_class(font_scale_value_, "settings-row-value");
+    gtk_widget_set_visible(font_scale_value_, TRUE);
+    gtk_box_append(GTK_BOX(font_row), font_scale_value_);
+
+    safe_box_append(GTK_BOX(root_.get()), font_row);
+
+    // --- Library folders ---
+    safe_box_append(GTK_BOX(root_.get()), section_title("Library folders"));
+
+    GtkWidget* desc = gtk_label_new(
+        "Folders are scanned for music. Adding a folder starts a scan; "
+        "removing one keeps already-scanned tracks.");
+    gtk_widget_add_css_class(desc, "settings-row-desc");
+    gtk_label_set_wrap(GTK_LABEL(desc), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(desc), 0.0);
+    gtk_widget_set_halign(desc, GTK_ALIGN_START);
+    gtk_widget_set_visible(desc, TRUE);
+    safe_box_append(GTK_BOX(root_.get()), desc);
+
+    roots_box_.reset(gtk_box_new(GTK_ORIENTATION_VERTICAL, 6));
+    g_object_ref_sink(roots_box_.get());
+    gtk_widget_set_visible(roots_box_.get(), TRUE);
+    safe_box_append(GTK_BOX(root_.get()), roots_box_.get());
+
+    roots_empty_label_.reset(section_title(""));
+    gtk_label_set_text(GTK_LABEL(roots_empty_label_.get()), "No library folders yet.");
+    gtk_widget_set_visible(roots_empty_label_.get(), FALSE);
+    safe_box_append(GTK_BOX(roots_box_.get()), roots_empty_label_.get());
+
+    GtkWidget* buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_visible(buttons, TRUE);
+
+    GtkWidget* add_button = gtk_button_new_with_label("Add folder…");
+    gtk_widget_add_css_class(add_button, "settings-action-button");
+    gtk_widget_set_tooltip_text(add_button, "Choose a folder and scan it");
+    g_signal_connect(add_button, "clicked",
+                     G_CALLBACK(on_add_folder_button_clicked), this);
+    gtk_box_append(GTK_BOX(buttons), add_button);
+
+    GtkWidget* rescan_button = gtk_button_new_with_label("Rescan all");
+    gtk_widget_add_css_class(rescan_button, "settings-action-button");
+    gtk_widget_set_tooltip_text(rescan_button, "Rescan every library folder");
+    g_signal_connect(rescan_button, "clicked",
+                     G_CALLBACK(on_rescan_all_clicked), this);
+    gtk_box_append(GTK_BOX(buttons), rescan_button);
+
+    safe_box_append(GTK_BOX(root_.get()), buttons);
+
+    rebuild_roots();
+}
+
+void SettingsPage::refresh() {
+    rebuild_roots();
+}
+
+void SettingsPage::rebuild_roots() {
+    if (!roots_box_) return;
+    // Drop previous rows, keep the empty-state label (first child).
+    GtkWidget* child = gtk_widget_get_first_child(roots_box_.get());
+    while (child && child != roots_empty_label_.get()) {
+        GtkWidget* next = gtk_widget_get_next_sibling(child);
+        gtk_box_remove(GTK_BOX(roots_box_.get()), child);
+        child = next;
+    }
+
+    const std::vector<std::string> roots =
+        library_service_ ? library_service_->get_library_roots()
+                         : std::vector<std::string>{};
+    gtk_widget_set_visible(roots_empty_label_.get(),
+                           roots.empty() ? TRUE : FALSE);
+
+    for (const auto& root : roots) {
+        GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_add_css_class(row, "settings-root-row");
+        gtk_widget_set_visible(row, TRUE);
+
+        GtkWidget* path_label = gtk_label_new(root.c_str());
+        gtk_widget_add_css_class(path_label, "settings-root-path");
+        gtk_label_set_ellipsize(GTK_LABEL(path_label), PANGO_ELLIPSIZE_MIDDLE);
+        gtk_label_set_xalign(GTK_LABEL(path_label), 0.0);
+        gtk_widget_set_hexpand(path_label, TRUE);
+        gtk_widget_set_visible(path_label, TRUE);
+        gtk_box_append(GTK_BOX(row), path_label);
+
+        GtkWidget* rescan = gtk_button_new_with_label("Rescan");
+        gtk_button_set_has_frame(GTK_BUTTON(rescan), FALSE);
+        gtk_widget_set_tooltip_text(rescan, "Rescan this folder");
+        g_object_set_data_full(G_OBJECT(rescan), "library-root",
+                               g_strdup(root.c_str()), g_free);
+        g_signal_connect(rescan, "clicked",
+                         G_CALLBACK(on_root_rescan_clicked), this);
+        gtk_box_append(GTK_BOX(row), rescan);
+
+        GtkWidget* remove = gtk_button_new_from_icon_name("user-trash-symbolic");
+        gtk_button_set_has_frame(GTK_BUTTON(remove), FALSE);
+        gtk_widget_set_tooltip_text(remove, "Remove folder");
+        gtk_accessible_update_property(GTK_ACCESSIBLE(remove),
+                                       GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                       "Remove library folder", -1);
+        g_object_set_data_full(G_OBJECT(remove), "library-root",
+                               g_strdup(root.c_str()), g_free);
+        g_signal_connect(remove, "clicked",
+                         G_CALLBACK(on_root_remove_clicked), this);
+        gtk_box_append(GTK_BOX(row), remove);
+
+        gtk_box_append(GTK_BOX(roots_box_.get()), row);
+    }
+}
+
+void SettingsPage::on_font_scale_changed(GtkRange* range, gpointer user_data) {
+    auto* self = static_cast<SettingsPage*>(user_data);
+    if (!self) return;
+    const double scale = gtk_range_get_value(range);
+    if (ThemeManager* theme =
+            self->main_window_ ? self->main_window_->get_theme_manager() : nullptr) {
+        theme->set_font_scale(scale);
+    }
+    save_font_scale(scale);
+    if (self->font_scale_value_) {
+        char text[16];
+        std::snprintf(text, sizeof(text), "%.0f%%", scale * 100.0);
+        gtk_label_set_text(GTK_LABEL(self->font_scale_value_), text);
+    }
+}
+
+void SettingsPage::on_add_folder_button_clicked(GtkButton* /*button*/,
+                                                gpointer user_data) {
+    static_cast<SettingsPage*>(user_data)->on_add_folder_clicked();
+}
+
+void SettingsPage::on_add_folder_clicked() {
+    GtkWindow* window = main_window_ ? main_window_->get_window() : nullptr;
+    GtkFileDialog* dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Add library folder");
+    gtk_file_dialog_set_modal(dialog, TRUE);
+    gtk_file_dialog_select_folder(dialog, window, nullptr,
+                                  on_folder_dialog_done, this);
+}
+
+void SettingsPage::finish_add_folder(GFile* file) {
+    if (!file || !library_service_) return;
+    gchar* path = g_file_get_path(file);
+    if (path) {
+        library_service_->add_library_root(path);
+        g_free(path);
+    }
+    rebuild_roots();
+}
+
+void SettingsPage::on_folder_dialog_done(GObject* source, GAsyncResult* result,
+                                         gpointer user_data) {
+    auto* self = static_cast<SettingsPage*>(user_data);
+    auto* dialog = GTK_FILE_DIALOG(source);
+    GError* error = nullptr;
+    GFile* file = gtk_file_dialog_select_folder_finish(dialog, result, &error);
+    g_clear_error(&error);
+    if (self) self->finish_add_folder(file);
+    if (file) g_object_unref(file);
+    g_object_unref(dialog);
+}
+
+void SettingsPage::on_rescan_all_clicked(GtkButton* /*button*/, gpointer user_data) {
+    auto* self = static_cast<SettingsPage*>(user_data);
+    if (self && self->library_service_) self->library_service_->rescan_library();
+}
+
+void SettingsPage::on_root_rescan_clicked(GtkButton* button, gpointer user_data) {
+    auto* self = static_cast<SettingsPage*>(user_data);
+    const char* path = static_cast<const char*>(
+        g_object_get_data(G_OBJECT(button), "library-root"));
+    if (!self || !path || !self->library_service_) return;
+    // Rescan just this folder by re-adding it (registration is idempotent)
+    // which also starts its scan.
+    self->library_service_->add_library_root(path);
+}
+
+void SettingsPage::on_root_remove_clicked(GtkButton* button, gpointer user_data) {
+    auto* self = static_cast<SettingsPage*>(user_data);
+    const char* path = static_cast<const char*>(
+        g_object_get_data(G_OBJECT(button), "library-root"));
+    if (!self || !path || !self->library_service_) return;
+    self->library_service_->remove_library_root(path);
+    self->rebuild_roots();
+}
+
+} // namespace lollypop

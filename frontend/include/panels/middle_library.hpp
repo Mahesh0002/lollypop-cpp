@@ -46,6 +46,7 @@ public:
     void open_album_detail(const std::string& album_id);
     void open_artist_detail(const std::string& artist_id);
     void open_genre_detail(const std::string& genre);
+    void open_playlist_detail(const std::string& playlist_id);
     void show_genre(const std::string& genre);
 
     // Callback for page changes (used to sync sidebar)

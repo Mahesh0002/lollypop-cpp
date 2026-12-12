@@ -231,57 +231,172 @@ void MainWindow::setup_toolbar() {
     gtk_menu_button_set_child(GTK_MENU_BUTTON(menu), menu_icon);
     gtk_widget_set_tooltip_text(menu, "More actions");
 
-    GtkWidget* popover = gtk_popover_new();
-    GtkWidget* popover_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_set_margin_start(popover_box, 6);
-    gtk_widget_set_margin_end(popover_box, 6);
-    gtk_widget_set_margin_top(popover_box, 6);
-    gtk_widget_set_margin_bottom(popover_box, 6);
+    gtk_widget_set_tooltip_text(menu, "More actions");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(menu),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "More actions", -1);
 
-    GtkWidget* about = gtk_button_new_with_label("About");
-    gtk_button_set_has_frame(GTK_BUTTON(about), FALSE);
-    gtk_widget_set_halign(about, GTK_ALIGN_START);
-    g_signal_connect(about, "clicked",
-                     G_CALLBACK(+[](GtkButton*, gpointer user_data) {
-                         auto* self = static_cast<MainWindow*>(user_data);
-                         GtkWidget* dialog = gtk_about_dialog_new();
-                         gtk_about_dialog_set_program_name(
-                             GTK_ABOUT_DIALOG(dialog), "Lollypop C++");
-                         gtk_about_dialog_set_version(GTK_ABOUT_DIALOG(dialog),
-                                                      "1.0");
-                         gtk_about_dialog_set_comments(
-                             GTK_ABOUT_DIALOG(dialog),
-                             "A GTK4 music player built with C++20.");
-                         if (self->window_) {
-                             gtk_window_set_transient_for(
-                                 GTK_WINDOW(dialog), GTK_WINDOW(self->window_));
-                         }
-                         gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
-                         g_signal_connect(dialog, "response",
-                                          G_CALLBACK(+[](GtkDialog* d, gint,
-                                                         gpointer) {
-                                              gtk_window_destroy(GTK_WINDOW(d));
-                                          }),
-                                          nullptr);
-                         gtk_window_present(GTK_WINDOW(dialog));
-                     }),
-                     this);
+    // Real GMenu backed by window-scoped Gio actions ("win.*"), with icons
+    // and accelerators. Actions live as long as the window's action group.
+    menu_action_group_ = g_simple_action_group_new();
+    gtk_widget_insert_action_group(window_, "win",
+                                   G_ACTION_GROUP(menu_action_group_));
+    const char* action_names[] = {"about", "fullscreen", "settings",
+                                  "shortcuts", "quit"};
+    for (const char* name : action_names) {
+        GSimpleAction* action = g_simple_action_new(name, nullptr);
+        g_signal_connect(action, "activate", G_CALLBACK(on_menu_action), this);
+        g_action_map_add_action(G_ACTION_MAP(menu_action_group_),
+                                G_ACTION(action));
+        g_object_unref(action);
+    }
 
-    GtkWidget* fullscreen = gtk_button_new_with_label("Fullscreen player");
-    gtk_button_set_has_frame(GTK_BUTTON(fullscreen), FALSE);
-    gtk_widget_set_halign(fullscreen, GTK_ALIGN_START);
-    g_signal_connect(fullscreen, "clicked",
-                     G_CALLBACK(+[](GtkButton*, gpointer user_data) {
-                         auto* self = static_cast<MainWindow*>(user_data);
-                         self->toggle_fullscreen_player();
-                     }),
-                     this);
+    if (app_ && app_->get_gtk_application()) {
+        GtkApplication* application =
+            GTK_APPLICATION(app_->get_gtk_application());
+        const char* fullscreen_accels[] = {"F11", nullptr};
+        gtk_application_set_accels_for_action(application, "win.fullscreen",
+                                              fullscreen_accels);
+        const char* quit_accels[] = {"<Control>q", nullptr};
+        gtk_application_set_accels_for_action(application, "win.quit",
+                                              quit_accels);
+    }
 
-    gtk_box_append(GTK_BOX(popover_box), about);
-    gtk_box_append(GTK_BOX(popover_box), fullscreen);
-    gtk_popover_set_child(GTK_POPOVER(popover), popover_box);
-    gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
+    auto menu_item = [](const char* label, const char* icon,
+                        const char* detailed_action) {
+        GMenuItem* item = g_menu_item_new(label, detailed_action);
+        if (icon) {
+            g_menu_item_set_icon(item, g_themed_icon_new(icon));
+        }
+        return item;
+    };
+
+    GMenu* main_section = g_menu_new();
+    GMenuItem* settings_item = menu_item(
+        "Settings", "preferences-system-symbolic", "win.settings");
+    g_menu_append_item(main_section, settings_item);
+    g_object_unref(settings_item);
+    GMenuItem* shortcuts_item = menu_item(
+        "Keyboard Shortcuts", "input-keyboard-symbolic", "win.shortcuts");
+    g_menu_append_item(main_section, shortcuts_item);
+    g_object_unref(shortcuts_item);
+
+    GMenu* menu_model = g_menu_new();
+    g_menu_append_section(menu_model, nullptr, G_MENU_MODEL(main_section));
+    g_object_unref(main_section);
+
+    GMenuItem* fullscreen_item = menu_item(
+        "Fullscreen player", "view-fullscreen-symbolic", "win.fullscreen");
+    g_menu_append_item(menu_model, fullscreen_item);
+    g_object_unref(fullscreen_item);
+
+    GMenuItem* about_item = menu_item(
+        "About", "dialog-information-symbolic", "win.about");
+    g_menu_append_item(menu_model, about_item);
+    g_object_unref(about_item);
+
+    GMenuItem* quit_item = menu_item(
+        "Quit", "application-exit-symbolic", "win.quit");
+    g_menu_append_item(menu_model, quit_item);
+    g_object_unref(quit_item);
+
+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(menu),
+                                   G_MENU_MODEL(menu_model));
+    g_object_unref(menu_model);
     adw_header_bar_pack_end(ADW_HEADER_BAR(header_bar_), menu);
+}
+
+void MainWindow::on_menu_action(GSimpleAction* action, GVariant* /*parameter*/,
+                                gpointer user_data) {
+    auto* self = static_cast<MainWindow*>(user_data);
+    if (!self || !action) return;
+    const std::string name = g_action_get_name(G_ACTION(action));
+
+    if (name == "fullscreen") {
+        self->toggle_fullscreen_player();
+    } else if (name == "settings") {
+        if (self->middle_library_) {
+            self->middle_library_->set_active_page("settings");
+        }
+    } else if (name == "shortcuts") {
+        self->show_shortcuts_dialog();
+    } else if (name == "quit") {
+        if (self->app_ && self->app_->get_gtk_application()) {
+            g_application_quit(G_APPLICATION(self->app_->get_gtk_application()));
+        } else if (self->window_) {
+            gtk_window_destroy(GTK_WINDOW(self->window_));
+        }
+    } else if (name == "about") {
+        GtkWidget* dialog = gtk_about_dialog_new();
+        gtk_about_dialog_set_program_name(GTK_ABOUT_DIALOG(dialog),
+                                          "Lollypop C++");
+        gtk_about_dialog_set_version(GTK_ABOUT_DIALOG(dialog), "1.0");
+        gtk_about_dialog_set_comments(GTK_ABOUT_DIALOG(dialog),
+                                      "A GTK4 music player built with C++20.");
+        if (self->window_) {
+            gtk_window_set_transient_for(GTK_WINDOW(dialog),
+                                         GTK_WINDOW(self->window_));
+        }
+        gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+        g_signal_connect(dialog, "response",
+                         G_CALLBACK(+[](GtkDialog* d, gint, gpointer) {
+                             gtk_window_destroy(GTK_WINDOW(d));
+                         }),
+                         nullptr);
+        gtk_window_present(GTK_WINDOW(dialog));
+    }
+}
+
+void MainWindow::show_shortcuts_dialog() {
+    GtkWidget* dialog = gtk_dialog_new_with_buttons(
+        "Keyboard Shortcuts", window_ ? GTK_WINDOW(window_) : nullptr,
+        GtkDialogFlags(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
+        "_Close", GTK_RESPONSE_CLOSE, nullptr);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 420, 240);
+
+    GtkWidget* content =
+        gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_top(box, 12);
+    gtk_widget_set_margin_bottom(box, 12);
+    gtk_widget_set_margin_start(box, 16);
+    gtk_widget_set_margin_end(box, 16);
+    gtk_widget_set_visible(box, TRUE);
+
+    const struct {
+        const char* keys;
+        const char* action;
+    } rows[] = {
+        {"F11", "Fullscreen player"},
+        {"Ctrl+Q", "Quit"},
+        {"Space / ← / → / Esc",
+         "Play-pause, skip and close in the picture-in-picture window"},
+    };
+    for (const auto& row : rows) {
+        GtkWidget* line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
+        gtk_widget_set_visible(line, TRUE);
+        GtkWidget* keys = gtk_label_new(row.keys);
+        gtk_widget_add_css_class(keys, "shortcut-keys");
+        gtk_label_set_xalign(GTK_LABEL(keys), 0.0);
+        gtk_widget_set_size_request(keys, 176, -1);
+        gtk_widget_set_visible(keys, TRUE);
+        gtk_box_append(GTK_BOX(line), keys);
+        GtkWidget* description = gtk_label_new(row.action);
+        gtk_label_set_xalign(GTK_LABEL(description), 0.0);
+        gtk_label_set_wrap(GTK_LABEL(description), TRUE);
+        gtk_widget_set_hexpand(description, TRUE);
+        gtk_widget_set_visible(description, TRUE);
+        gtk_box_append(GTK_BOX(line), description);
+        gtk_box_append(GTK_BOX(box), line);
+    }
+
+    gtk_box_append(GTK_BOX(content), box);
+    g_signal_connect(dialog, "response",
+                     G_CALLBACK(+[](GtkDialog* d, gint, gpointer) {
+                         gtk_window_destroy(GTK_WINDOW(d));
+                     }),
+                     nullptr);
+    gtk_window_present(GTK_WINDOW(dialog));
 }
 
 void MainWindow::setup_layout() {

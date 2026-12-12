@@ -1844,6 +1844,32 @@ std::vector<Track> BackendController::get_tracks_by_genre(
     return storage_->get_tracks_by_genre(genre);
 }
 
+std::vector<std::pair<std::string, int>> BackendController::get_genre_track_counts() {
+    std::lock_guard<std::mutex> lock(storage_mutex_);
+    return storage_->get_genre_track_counts();
+}
+
+std::vector<std::string> BackendController::get_library_roots() {
+    return storage_->get_library_roots();
+}
+
+bool BackendController::add_library_root(const std::string& path) {
+    if (path.empty() || !storage_->add_library_root(path)) return false;
+    start_scan_library(path);
+    return true;
+}
+
+bool BackendController::remove_library_root(const std::string& path) {
+    return storage_->remove_library_root(path);
+}
+
+void BackendController::rescan_library() {
+    for (const auto& root : storage_->get_library_roots()) {
+        if (is_scan_running()) break;
+        start_scan_library(root);
+    }
+}
+
 std::string BackendController::get_artwork_path_for_track(
     const std::string& track_id) {
     auto track = storage_->get_track(track_id);
