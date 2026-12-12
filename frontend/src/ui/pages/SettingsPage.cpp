@@ -4,6 +4,7 @@
 
 #include "ui/pages/SettingsPage.hpp"
 #include "main_window.hpp"
+#include "services/IPlayerService.hpp"
 #include "ui/theme/ThemeManager.hpp"
 #include "util/safe_gtk.hpp"
 
@@ -50,6 +51,12 @@ SettingsPage::SettingsPage(MainWindow* main_window,
                            ILibraryService* library_service)
     : main_window_(main_window), library_service_(library_service) {
     setup_ui();
+    if (main_window_) {
+        if (auto* backend = main_window_->get_backend()) {
+            backend->add_output_device_changed_callback(
+                [this](const std::string&) { rebuild_output_devices(); });
+        }
+    }
 }
 
 void SettingsPage::setup_ui() {
@@ -110,6 +117,47 @@ void SettingsPage::setup_ui() {
 
     safe_box_append(GTK_BOX(root_.get()), font_row);
 
+    // --- Audio output ---
+    safe_box_append(GTK_BOX(root_.get()), section_title("Audio output"));
+
+    GtkWidget* output_desc = gtk_label_new(
+        "Route playback to a specific output sink (for example a "
+        "Snapcast null sink for phone streaming). Applies immediately, "
+        "even mid-track.");
+    gtk_widget_add_css_class(output_desc, "settings-row-desc");
+    gtk_label_set_wrap(GTK_LABEL(output_desc), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(output_desc), 0.0);
+    gtk_widget_set_halign(output_desc, GTK_ALIGN_START);
+    gtk_widget_set_visible(output_desc, TRUE);
+    safe_box_append(GTK_BOX(root_.get()), output_desc);
+
+    GtkWidget* output_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_widget_set_visible(output_row, TRUE);
+
+    GtkWidget* output_label = gtk_label_new("Output device");
+    gtk_widget_add_css_class(output_label, "settings-row-label");
+    gtk_widget_set_visible(output_label, TRUE);
+    gtk_box_append(GTK_BOX(output_row), output_label);
+
+    output_dropdown_ = gtk_drop_down_new(nullptr, nullptr);
+    gtk_widget_add_css_class(output_dropdown_, "settings-output-dropdown");
+    gtk_widget_set_hexpand(output_dropdown_, TRUE);
+    gtk_widget_set_visible(output_dropdown_, TRUE);
+    g_signal_connect(output_dropdown_, "notify::selected",
+                     G_CALLBACK(on_output_device_changed), this);
+    gtk_box_append(GTK_BOX(output_row), output_dropdown_);
+
+    GtkWidget* output_refresh = gtk_button_new_with_label("Refresh");
+    gtk_widget_add_css_class(output_refresh, "settings-action-button");
+    gtk_widget_set_tooltip_text(output_refresh, "Re-list output sinks");
+    g_signal_connect(output_refresh, "clicked",
+                     G_CALLBACK(on_output_refresh_clicked), this);
+    gtk_widget_set_visible(output_refresh, TRUE);
+    gtk_box_append(GTK_BOX(output_row), output_refresh);
+
+    safe_box_append(GTK_BOX(root_.get()), output_row);
+    rebuild_output_devices();
+
     // --- Library folders ---
     safe_box_append(GTK_BOX(root_.get()), section_title("Library folders"));
 
@@ -157,6 +205,67 @@ void SettingsPage::setup_ui() {
 
 void SettingsPage::refresh() {
     rebuild_roots();
+    rebuild_output_devices();
+}
+
+void SettingsPage::rebuild_output_devices() {
+    if (output_dropdown_ == nullptr) return;
+
+    IPlayerService* backend =
+        main_window_ ? main_window_->get_backend() : nullptr;
+
+    output_device_names_.clear();
+    output_device_names_.push_back("");
+
+    GtkStringList* model = gtk_string_list_new(nullptr);
+    gtk_string_list_append(model, "System default");
+
+    std::string current;
+    if (backend != nullptr) {
+        current = backend->get_output_device();
+        for (const auto& device : backend->get_output_devices()) {
+            if (device.name.empty()) continue;
+            output_device_names_.push_back(device.name);
+            std::string label = device.description.empty()
+                                    ? device.name
+                                    : device.description;
+            if (device.is_default) label += " (default sink)";
+            gtk_string_list_append(model, label.c_str());
+        }
+    }
+
+    updating_output_ = true;
+    gtk_drop_down_set_model(GTK_DROP_DOWN(output_dropdown_),
+                            G_LIST_MODEL(model));
+    g_object_unref(model);
+    guint selected = 0;
+    for (size_t i = 0; i < output_device_names_.size(); ++i) {
+        if (output_device_names_[i] == current) {
+            selected = static_cast<guint>(i);
+            break;
+        }
+    }
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(output_dropdown_), selected);
+    updating_output_ = false;
+}
+
+void SettingsPage::on_output_device_changed(GtkDropDown* dropdown,
+                                            GParamSpec* /*pspec*/,
+                                            gpointer user_data) {
+    auto* self = static_cast<SettingsPage*>(user_data);
+    if (self->updating_output_ || self->main_window_ == nullptr) return;
+    const guint index = gtk_drop_down_get_selected(dropdown);
+    if (index >= self->output_device_names_.size()) return;
+    if (auto* backend = self->main_window_->get_backend()) {
+        backend->set_output_device(
+            self->output_device_names_[index]);
+    }
+}
+
+void SettingsPage::on_output_refresh_clicked(GtkButton* /*button*/,
+                                             gpointer user_data) {
+    auto* self = static_cast<SettingsPage*>(user_data);
+    self->rebuild_output_devices();
 }
 
 void SettingsPage::rebuild_roots() {

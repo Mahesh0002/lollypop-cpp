@@ -9,6 +9,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
+
+#include "types.hpp"
 
 namespace lollypop {
 
@@ -48,6 +51,14 @@ public:
     bool can_seek() const;
     void set_volume(double volume);  // 0.0 - 1.0
     double get_volume() const;
+
+    // Output sink routing. Empty name = system default sink. Applies to
+    // the live pulsesink when a track is loaded (pipeline is rebuilt at
+    // the same position/state) and to every future pipeline.
+    void set_output_device(const std::string& sink_name);
+    std::string get_output_device() const;
+    // Enumerated sinks via pactl; empty when pactl is unavailable.
+    std::vector<AudioOutputDevice> list_output_devices() const;
 
     // Attempt to recover from an error by rebuilding the pipeline and
     // reloading the last track. Returns true if recovery succeeded.

@@ -43,16 +43,25 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> roots_empty_label_;
     GtkWidget* font_scale_ = nullptr;
     GtkWidget* font_scale_value_ = nullptr;
+    GtkWidget* output_dropdown_ = nullptr;
+    std::vector<std::string> output_device_names_;
+    bool updating_output_ = false;
 
     MainWindow* main_window_;
     ILibraryService* library_service_;
 
     void setup_ui();
     void rebuild_roots();
+    void rebuild_output_devices();
     void on_add_folder_clicked();
     void finish_add_folder(GFile* file);
 
     static void on_font_scale_changed(GtkRange* range, gpointer user_data);
+    static void on_output_device_changed(GtkDropDown* dropdown,
+                                         GParamSpec* pspec,
+                                         gpointer user_data);
+    static void on_output_refresh_clicked(GtkButton* button,
+                                          gpointer user_data);
     static void on_add_folder_button_clicked(GtkButton* button, gpointer user_data);
     static void on_rescan_all_clicked(GtkButton* button, gpointer user_data);
     static void on_root_rescan_clicked(GtkButton* button, gpointer user_data);

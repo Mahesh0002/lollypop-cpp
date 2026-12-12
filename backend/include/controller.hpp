@@ -234,6 +234,11 @@ public:
     bool kde_ping_device(const std::string& device_id) override;
     bool kde_ring_device(const std::string& device_id) override;
 
+    // Audio output device routing (persisted as player.output_device).
+    std::vector<AudioOutputDevice> get_output_devices() const override;
+    std::string get_output_device() const override;
+    bool set_output_device(const std::string& sink_name) override;
+
     // Playback source selection
     void set_playback_source_internal();
     void set_playback_source_external();
@@ -297,6 +302,9 @@ public:
     }
     void add_kde_devices_changed_callback(KdeDevicesChangedCallback cb) override {
         kde_devices_changed_callbacks_.push_back(std::move(cb));
+    }
+    void add_output_device_changed_callback(OutputDeviceChangedCallback cb) override {
+        output_device_changed_callbacks_.push_back(std::move(cb));
     }
     void add_visualization_changed_callback(VisualizationCallback cb) {
         visualization_callbacks_.push_back(std::move(cb));
@@ -414,6 +422,8 @@ private:
     std::vector<BufferingChangedCallback> buffering_changed_callbacks_;
     std::vector<QueueChangedCallback> queue_changed_callbacks_;
     std::vector<KdeDevicesChangedCallback> kde_devices_changed_callbacks_;
+    std::vector<OutputDeviceChangedCallback> output_device_changed_callbacks_;
+    std::string output_device_;
     std::vector<VisualizationCallback> visualization_callbacks_;
     std::vector<std::function<void()>> library_changed_callbacks_;
     std::vector<ShuffleChangedCallback> shuffle_changed_callbacks_;
@@ -576,6 +586,7 @@ private:
     void emit_playback_state_changed(bool playing);
     void emit_queue_changed();
     void emit_kde_devices_changed(const std::vector<KdeDeviceInfo>& devices);
+    void emit_output_device_changed(const std::string& sink_name);
     void emit_visualization_changed(const std::vector<float>& points);
     void emit_library_changed();
     void invalidate_read_caches();

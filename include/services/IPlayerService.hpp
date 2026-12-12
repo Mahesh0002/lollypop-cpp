@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include "types.hpp"
+
 namespace lollypop {
 
 struct Track;
@@ -55,6 +57,15 @@ public:
         return false;
     }
     virtual bool kde_ring_device(const std::string& /*device_id*/) {
+        return false;
+    }
+
+    // --- Audio output device (default: system sink) ---
+    virtual std::vector<AudioOutputDevice> get_output_devices() const {
+        return {};
+    }
+    virtual std::string get_output_device() const { return {}; }
+    virtual bool set_output_device(const std::string& /*sink_name*/) {
         return false;
     }
 
@@ -108,6 +119,8 @@ public:
     using RepeatOneChangedCallback = std::function<void(bool enabled)>;
     using KdeDevicesChangedCallback =
         std::function<void(const std::vector<KdeDeviceInfo>&)>;
+    using OutputDeviceChangedCallback =
+        std::function<void(const std::string& sink_name)>;
 
     virtual void set_track_changed_callback(TrackChangedCallback cb) = 0;
     virtual void set_position_changed_callback(PositionChangedCallback cb) = 0;
@@ -131,6 +144,8 @@ public:
     virtual void add_repeat_one_changed_callback(RepeatOneChangedCallback cb) = 0;
     virtual void add_kde_devices_changed_callback(
         KdeDevicesChangedCallback /*cb*/) {}
+    virtual void add_output_device_changed_callback(
+        OutputDeviceChangedCallback /*cb*/) {}
 };
 
 } // namespace lollypop

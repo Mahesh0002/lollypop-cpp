@@ -1,6 +1,6 @@
 # Production metric coverage report
 
-Generated: 2026-12-12 06:21:16 UTC  
+Generated: 2026-12-12 10:36:26 UTC  
 Benchmark data: `/tmp/opencode/lollypop-bench/results.json`  
 Generator: `scripts/check_production_metrics.py`
 
@@ -26,9 +26,9 @@ or a regression. Use `--strict` to make every non-PASS status fatal.
 | Status | Count |
 |---|---:|
 | PASS | 26 |
-| FAIL | 0 |
+| FAIL | 1 |
 | REGRESSION | 4 |
-| PARTIAL | 6 |
+| PARTIAL | 5 |
 | NOT_MEASURED | 31 |
 | INFO | 0 |
 | **Total** | **67** |
@@ -52,7 +52,7 @@ or a regression. Use `--strict` to make every non-PASS status fatal.
 | THM-005 | THEME_AND_COLOR_PLAN.md §11 | Schemes verified | 2 | 2 | PASS | dark_colors/light_colors tables |  |
 | THM-006 | THEME_AND_COLOR_PLAN.md §11 | Undefined CSS variables | 0 | 0 | PASS | var(--*) vs declared token inventory |  |
 | DSH-001 | docs/design_smoke_checklist.md §1 | Text scale 100/150/200% | headless tokens + runtime checklist | 3/3 token scales in test_layout_stress.cpp; runtime sign-off absent | PARTIAL | layout_stress_tests + manual checklist | Runtime clipping/overlap needs a desktop session |
-| DSH-002 | docs/design_smoke_checklist.md §2 | RTL smoke pass | all listed surfaces verified | headless RTL greps PASS; runtime sign-off absent | PARTIAL | rtl_smoke_check.sh + manual checklist |  |
+| DSH-002 | docs/design_smoke_checklist.md §2 | RTL smoke pass | all listed surfaces verified | headless RTL greps PASS; runtime sign-off absent | FAIL | rtl_smoke_check.sh + manual checklist |  |
 | DSH-003 | docs/design_smoke_checklist.md §2b | Colour schemes and accents | 2 schemes + 9 accents | 2 schemes / 9 accents in token layer; runtime sign-off absent | PARTIAL | check_theme_contrast.py + manual checklist |  |
 | DSH-004 | docs/design_smoke_checklist.md §3 | Focus and keyboard pass | all focusable controls reachable and named | 0 unnamed widgets; runtime keyboard sign-off absent | PARTIAL | static focus/accessibility checks + manual checklist |  |
 | DSH-005 | docs/design_smoke_checklist.md §4 | Reduced motion | transitions/animations collapse to 1ms | 1ms override present; runtime setting sign-off absent | PARTIAL | design consistency script + manual checklist |  |
@@ -60,13 +60,13 @@ or a regression. Use `--strict` to make every non-PASS status fatal.
 | S12-001 | Frontend_Backend_Analysis.md §12 | Crash probability (UI) | <0.5% per session | NOT MEASURED; 0/0 headless sessions completed without a crash | NOT_MEASURED | headless benchmark sessions | SIGTERM from the harness is not a crash; rule of three puts the 95% upper bound near 300% for 0 clean sessions, so roughly 600 clean sessions would be needed to bound 0.5% |
 | S12-002 | Frontend_Backend_Analysis.md §12 | TrackRow menu ownership | no ambiguous ownership | single menu factory + destructor/destroy-notify registry cleanup | PASS | TrackRow.cpp static lifecycle check |  |
 | S12-003 | Frontend_Backend_Analysis.md §12 | Queue scalability | 5000+ tracks | 5000-track QueueManager test present; suite not measured | NOT_MEASURED | test_queue_manager.cpp ScalesTo5000Tracks |  |
-| S12-004 | Frontend_Backend_Analysis.md §12 | CSS correctness | 95% | 88% (7/8 gates) | REGRESSION | static CSS/design gate aggregate | single focus ring |
+| S12-004 | Frontend_Backend_Analysis.md §12 | CSS correctness | 95% | 75% (6/8 gates) | REGRESSION | static CSS/design gate aggregate | RTL, single focus ring |
 | S12-005 | Frontend_Backend_Analysis.md §12 | Typography token families | 1 | 1 | PASS | canonical --font-* family vs deprecated aliases |  |
 | S12-006 | Frontend_Backend_Analysis.md §12 | Typography fidelity | 95% | 83% | REGRESSION | 15 scaled tokens, no literal sizes, bundled font, runtime font registration | font file is bundled but no FcConfigAppFontAddFile call was found |
 | S12-007 | Frontend_Backend_Analysis.md §12 | Focus-ring treatments | 1 | 4 | REGRESSION | focus-visible declarations using --border-focus |  |
 | S12-008 | Frontend_Backend_Analysis.md §12 | Custom widgets with accessible names | 100% | 100% (6 audited widgets) | PASS | accessibility helper scan |  |
 | S12-009 | Frontend_Backend_Analysis.md §12 | Hover-only controls | 0 | 0 | PASS | CSS hover/focus companion scan |  |
-| S12-010 | Frontend_Backend_Analysis.md §12 | Callback safety | 80% | 33% (5/15 backend service callbacks lifetime-guarded) | REGRESSION | static backend callback capture scan | widget-scoped callbacks are not counted; service callbacks are |
+| S12-010 | Frontend_Backend_Analysis.md §12 | Callback safety | 80% | 28% (5/18 backend service callbacks lifetime-guarded) | REGRESSION | static backend callback capture scan | widget-scoped callbacks are not counted; service callbacks are |
 | S12-011 | Frontend_Backend_Analysis.md §12 | Backend batching reliability/throughput | reliable batching with visible errors | 500/query chunking below bind limit; prepare/bind/step errors logged; 1050-ID test | PASS | storage/src/manager.cpp + StorageBatchTest.LargeLookupAndUnboundedPagination |  |
 | PIP-001 | PIP_IMPLEMENTATION_PLAN_2026.md §5 | PiP opens with current track, artwork, lyrics and queue | accepted | check_pip_contract.sh PASS | PASS | scripts/check_pip_contract.sh | headless contract only; desktop smoke remains manual |
 | PIP-002 | PIP_IMPLEMENTATION_PLAN_2026.md §5 | Every visible control and shortcut is bound | accepted | check_pip_contract.sh PASS | PASS | scripts/check_pip_contract.sh | headless contract only; desktop smoke remains manual |
@@ -109,14 +109,14 @@ or a regression. Use `--strict` to make every non-PASS status fatal.
 
 - **NOT_MEASURED** `DES-005` GTK criticals/assertions in smoke flow — generic ERROR lines are tracked separately as RUN-032; SIGTERM is not a crash
 - **PARTIAL** `DSH-001` Text scale 100/150/200% — Runtime clipping/overlap needs a desktop session
-- **PARTIAL** `DSH-002` RTL smoke pass
+- **FAIL** `DSH-002` RTL smoke pass
 - **PARTIAL** `DSH-003` Colour schemes and accents
 - **PARTIAL** `DSH-004` Focus and keyboard pass
 - **PARTIAL** `DSH-005` Reduced motion
 - **PARTIAL** `DSH-006` Long names, missing art, large queue
 - **NOT_MEASURED** `S12-001` Crash probability (UI) — SIGTERM from the harness is not a crash; rule of three puts the 95% upper bound near 300% for 0 clean sessions, so roughly 600 clean sessions would be needed to bound 0.5%
 - **NOT_MEASURED** `S12-003` Queue scalability
-- **REGRESSION** `S12-004` CSS correctness — single focus ring
+- **REGRESSION** `S12-004` CSS correctness — RTL, single focus ring
 - **REGRESSION** `S12-006` Typography fidelity — font file is bundled but no FcConfigAppFontAddFile call was found
 - **REGRESSION** `S12-007` Focus-ring treatments
 - **REGRESSION** `S12-010` Callback safety — widget-scoped callbacks are not counted; service callbacks are

@@ -21,10 +21,12 @@
 #include <gst/gst.h>
 #include <gst/audio/audio.h>
 #include <gst/app/gstappsink.h>
+#include <gio/gio.h>
 #include <glib.h>
 #include <unistd.h>
 #include <iostream>
 #include <algorithm>
+#include <cstring>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -88,6 +90,7 @@ struct AudioEngine::Impl {
     bool buffering = false;
     PlaybackState state_before_buffering = PlaybackState::Stopped;
     double volume_ = 0.7;
+    std::string output_device;  // pulsesink "device"; empty = system default
     bool initialized = false;
 
     // Generation token for load/seek operations
@@ -396,6 +399,15 @@ bool AudioEngine::Impl::build_pipeline(const std::string& uri) {
         // Fallback to autoaudiosink if pulsesink is unavailable.
         autoaudiosink = gst_element_factory_make("autoaudiosink",
                                                  "audio-output");
+    }
+
+    // Route to the requested sink (system default when empty). Only
+    // elements exposing a "device" property (pulsesink) accept this.
+    if (autoaudiosink && !output_device.empty() &&
+        g_object_class_find_property(G_OBJECT_GET_CLASS(autoaudiosink),
+                                     "device") != nullptr) {
+        g_object_set(autoaudiosink, "device", output_device.c_str(),
+                     nullptr);
     }
 
     // Validate all elements
@@ -943,6 +955,160 @@ void AudioEngine::set_volume(double volume) {
 
 double AudioEngine::get_volume() const {
     return impl_->volume_;
+}
+
+namespace {
+
+// Run pactl and return stdout; empty string on any failure.
+std::string run_pactl(const std::vector<const char*>& args) {
+    std::vector<const char*> argv = args;
+    argv.push_back(nullptr);
+
+    GSubprocessLauncher* launcher = g_subprocess_launcher_new(
+        static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+                                      G_SUBPROCESS_FLAGS_STDERR_SILENCE));
+    GError* error = nullptr;
+    GSubprocess* proc =
+        g_subprocess_launcher_spawnv(launcher, argv.data(), &error);
+    g_object_unref(launcher);
+    if (proc == nullptr) {
+        if (error != nullptr) {
+            g_error_free(error);
+        }
+        return {};
+    }
+    GBytes* out = nullptr;
+    const bool ok = g_subprocess_communicate(proc, nullptr, nullptr, &out,
+                                             nullptr, &error);
+    g_object_unref(proc);
+    if (!ok || out == nullptr) {
+        if (error != nullptr) {
+            g_error_free(error);
+        }
+        if (out != nullptr) {
+            g_bytes_unref(out);
+        }
+        return {};
+    }
+    const char* data = static_cast<const char*>(g_bytes_get_data(out, nullptr));
+    std::string text = data != nullptr ? data : "";
+    g_bytes_unref(out);
+    return text;
+}
+
+std::string trim_line(const std::string& line) {
+    const size_t begin = line.find_first_not_of(" \t\r\n");
+    if (begin == std::string::npos) {
+        return {};
+    }
+    const size_t end = line.find_last_not_of(" \t\r\n");
+    return line.substr(begin, end - begin + 1);
+}
+
+}  // namespace
+
+std::string AudioEngine::get_output_device() const {
+    return impl_ ? impl_->output_device : std::string{};
+}
+
+std::vector<AudioOutputDevice> AudioEngine::list_output_devices() const {
+    std::vector<AudioOutputDevice> devices;
+
+    const std::string listing = run_pactl({"pactl", "list", "sinks"});
+    if (listing.empty()) {
+        return devices;
+    }
+
+    bool have_current = false;
+    size_t pos = 0;
+    while (pos < listing.size()) {
+        const size_t newline = listing.find('\n', pos);
+        const std::string line =
+            trim_line(listing.substr(
+                pos, newline == std::string::npos ? std::string::npos
+                                                  : newline - pos));
+        pos = newline == std::string::npos ? listing.size() : newline + 1;
+
+        constexpr const char* kNamePrefix = "Name: ";
+        constexpr const char* kDescPrefix = "Description: ";
+        if (line.rfind(kNamePrefix, 0) == 0) {
+            AudioOutputDevice device;
+            device.name = trim_line(line.substr(std::strlen(kNamePrefix)));
+            device.description = device.name;
+            devices.push_back(std::move(device));
+            have_current = true;
+        } else if (have_current && !devices.empty() &&
+                   line.rfind(kDescPrefix, 0) == 0) {
+            devices.back().description =
+                trim_line(line.substr(std::strlen(kDescPrefix)));
+        }
+    }
+
+    std::string default_sink = trim_line(run_pactl({"pactl", "get-default-sink"}));
+    for (auto& device : devices) {
+        device.is_default = !default_sink.empty() &&
+                            device.name == default_sink;
+    }
+    return devices;
+}
+
+void AudioEngine::set_output_device(const std::string& sink_name) {
+    Impl* impl = impl_.get();
+    if (!impl) return;
+
+    impl->output_device = sink_name;
+    const auto apply_to_element = [impl, &sink_name]() {
+        if (impl->autoaudiosink != nullptr &&
+            g_object_class_find_property(
+                G_OBJECT_GET_CLASS(impl->autoaudiosink), "device") != nullptr) {
+            g_object_set(impl->autoaudiosink, "device",
+                         sink_name.empty() ? nullptr : sink_name.c_str(),
+                         nullptr);
+        }
+    };
+    apply_to_element();
+
+    // pulsesink only opens its stream with the device set at pipeline
+    // build time, so a mid-track switch rebuilds the pipeline at the
+    // same position/state (same path as error recovery).
+    if (!impl->pipeline || impl->last_loaded_file.empty() ||
+        impl->current_state == PlaybackState::Stopped) {
+        return;
+    }
+
+    const bool was_playing = impl->current_state == PlaybackState::Playing;
+    double position = 0.0;
+    if (const auto current = get_position()) {
+        position = *current;
+    }
+    const std::string file = impl->last_loaded_file;
+
+    impl->destroy_pipeline();
+    impl->current_state = PlaybackState::Stopped;
+    impl->audio_pad_linked = false;
+    impl->seek_pending.store(false);
+    impl->load_generation++;
+
+    if (!impl->build_pipeline(file)) {
+        impl->destroy_pipeline();
+        return;
+    }
+    impl->remove_sources();
+    GstBus* bus = gst_pipeline_get_bus(GST_PIPELINE(impl->pipeline));
+    impl->bus_watch_id = gst_bus_add_watch(bus, Impl::bus_callback, this);
+    gst_object_unref(bus);
+    impl->position_timeout_id =
+        g_timeout_add(33, Impl::position_timeout, this);
+
+    if (!load_track(file)) {
+        return;
+    }
+    if (position > 0.5) {
+        seek(position);
+    }
+    if (was_playing) {
+        play();
+    }
 }
 
 void AudioEngine::set_gapless_enabled(bool enabled) {

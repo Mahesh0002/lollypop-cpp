@@ -73,4 +73,13 @@ struct Lyrics {
     int64_t updated_at = 0;
 };
 
+// One PulseAudio/PipeWire output sink. `name` is the sink name passed to
+// pulsesink's "device" property (e.g. a Snapcast null sink); the system
+// default has name "" and is not listed here.
+struct AudioOutputDevice {
+    std::string name;
+    std::string description;
+    bool is_default = false;
+};
+
 } // namespace lollypop

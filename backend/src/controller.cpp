@@ -287,6 +287,9 @@ bool BackendController::initialize() {
     // Shuffle always starts disabled. Restoring it from the previous session
     // made every launch resume in a random order, which is surprising; the
     // setting is still persisted while the app is running.
+    if (const auto value = storage_->get_preference("player.output_device")) {
+        output_device_ = *value;
+    }
     bool shuffle = false;
     bool repeat = load_bool("player.repeat", false);
     bool repeat_one = load_bool("player.repeat_one", false);
@@ -300,6 +303,7 @@ bool BackendController::initialize() {
         return false;
     }
     audio_engine_->set_volume(volume_);
+    audio_engine_->set_output_device(output_device_);
     setup_audio_callbacks();
 
     // Expose a working internal source immediately. Deferred initialization
@@ -2798,6 +2802,43 @@ bool BackendController::kde_ring_device(const std::string& device_id) {
     return kdeconnect_manager_->ring_device(device_id);
 }
 
+std::vector<AudioOutputDevice> BackendController::get_output_devices() const {
+    if (!audio_engine_) return {};
+    return audio_engine_->list_output_devices();
+}
+
+std::string BackendController::get_output_device() const {
+    return output_device_;
+}
+
+bool BackendController::set_output_device(const std::string& sink_name) {
+    if (sink_name == output_device_) return true;
+    if (!sink_name.empty() && audio_engine_) {
+        const auto devices = audio_engine_->list_output_devices();
+        const bool found =
+            std::any_of(devices.begin(), devices.end(),
+                        [&sink_name](const AudioOutputDevice& device) {
+                            return device.name == sink_name;
+                        });
+        if (!devices.empty() && !found) {
+            std::cerr << "BackendController: unknown output device: "
+                      << sink_name << std::endl;
+            return false;
+        }
+    }
+
+    output_device_ = sink_name;
+    if (audio_engine_) {
+        audio_engine_->set_output_device(sink_name);
+    }
+    if (storage_) {
+        std::lock_guard<std::mutex> lock(storage_mutex_);
+        storage_->set_preference("player.output_device", sink_name);
+    }
+    emit_output_device_changed(sink_name);
+    return true;
+}
+
 void BackendController::persist_queue() {
     if (!storage_) return;
     std::string encoded;
@@ -3140,6 +3181,12 @@ void BackendController::emit_kde_devices_changed(
     const std::vector<KdeDeviceInfo>& devices) {
     for (auto& cb : kde_devices_changed_callbacks_) {
         if (cb) cb(devices);
+    }
+}
+
+void BackendController::emit_output_device_changed(const std::string& sink_name) {
+    for (auto& cb : output_device_changed_callbacks_) {
+        if (cb) cb(sink_name);
     }
 }
 
