@@ -76,23 +76,11 @@ this codebase:
 
 ## Phase 2 status: output routing implemented
 
-`AudioEngine::set_output_device()` now routes the live `pulsesink` to
-any named sink (Settings → Audio output; persisted as
+`AudioEngine::set_output_device()` routes the live `pulsesink` to any
+named sink (Settings → Audio output; persisted as
 `player.output_device`; mid-track switches rebuild the pipeline at the
 same position). Sink list comes from `pactl list sinks`.
 
-To stream to the phone today with Snapcast:
-
-```bash
-sudo apt install snapserver   # laptop side
-pactl load-module module-null-sink sink_name=snapcast \
-    sink_properties=device.description=Snapcast
-# point snapserver's pipewire/pulse source at the snapcast sink's monitor,
-# then in Lollypop: Settings -> Audio output -> Snapcast
-# phone: Snapcast app (F-Droid) or Snapweb in the browser -> this machine
-```
-
-Exact `snapserver.conf` source syntax varies by version; the sink name
-above is the contract Lollypop needs. Generic sinks (HDMI, USB DAC)
-work the same way. Phone → laptop audio remains `scrcpy --audio`
-(Android) — no laptop-side code needed.
+Bidirectional setup (Snapcast laptop→phone + scrcpy phone→laptop) is
+documented in `docs/bidirectional-audio.md`; installable templates are
+in `tools/snapcast/`.

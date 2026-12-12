@@ -1,0 +1,13 @@
+[Unit]
+Description=Snapcast server for Lollypop phone audio casting
+After=pipewire.service pipewire-pulse.service wireplumber.service
+Wants=pipewire.service pipewire-pulse.service
+
+[Service]
+ExecStartPre=-/bin/sh -c 'pactl list short sinks | grep -q "[[:space:]]snapcast[[:space:]]" || pactl load-module module-null-sink sink_name=snapcast sink_properties=device.description=Snapcast'
+ExecStart=%h/.local/bin/snapserver -c %h/.config/snapserver/snapserver.conf
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
