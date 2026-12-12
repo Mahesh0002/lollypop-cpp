@@ -20,6 +20,21 @@ namespace lollypop {
 
 struct Track;
 
+// A paired KDE Connect device (phone), as reported by kdeconnectd.
+// KDE Connect remote-controls players; it does not stream audio and
+// creates no audio sink, so there is deliberately no output field here.
+struct KdeDeviceInfo {
+    std::string id;
+    std::string name;
+    std::string type;  // "phone", "tablet", "desktop", ...
+    bool paired = false;
+    bool reachable = false;
+    // This machine can control the device's media player.
+    bool media_control = false;
+    // The device can control this application's playback (via MPRIS).
+    bool media_remote = false;
+};
+
 class IPlayerService {
 public:
     virtual ~IPlayerService() = default;
@@ -33,6 +48,15 @@ public:
     virtual std::vector<std::string> get_queue() const = 0;
     virtual std::vector<std::string> get_queue_view() const = 0;
     virtual size_t get_queue_index() const = 0;
+
+    // --- KDE Connect devices (default: none; kdeconnectd optional) ---
+    virtual std::vector<KdeDeviceInfo> get_kde_devices() const { return {}; }
+    virtual bool kde_ping_device(const std::string& /*device_id*/) {
+        return false;
+    }
+    virtual bool kde_ring_device(const std::string& /*device_id*/) {
+        return false;
+    }
 
     virtual bool get_shuffle() const = 0;
     virtual bool get_repeat() const = 0;          // repeat-all
@@ -82,6 +106,8 @@ public:
     using ShuffleChangedCallback = std::function<void(bool enabled)>;
     using RepeatChangedCallback = std::function<void(bool enabled)>;
     using RepeatOneChangedCallback = std::function<void(bool enabled)>;
+    using KdeDevicesChangedCallback =
+        std::function<void(const std::vector<KdeDeviceInfo>&)>;
 
     virtual void set_track_changed_callback(TrackChangedCallback cb) = 0;
     virtual void set_position_changed_callback(PositionChangedCallback cb) = 0;
@@ -103,6 +129,8 @@ public:
     virtual void add_shuffle_changed_callback(ShuffleChangedCallback cb) = 0;
     virtual void add_repeat_changed_callback(RepeatChangedCallback cb) = 0;
     virtual void add_repeat_one_changed_callback(RepeatOneChangedCallback cb) = 0;
+    virtual void add_kde_devices_changed_callback(
+        KdeDevicesChangedCallback /*cb*/) {}
 };
 
 } // namespace lollypop

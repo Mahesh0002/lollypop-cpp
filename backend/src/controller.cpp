@@ -540,6 +540,20 @@ void BackendController::initialize_deferred_services() {
         sync_mpris_capabilities();
     }
 
+    // KDE Connect devices (optional): phone pairing/reachability only.
+    // Playback control from the phone already flows through the MPRIS
+    // server above; KDE Connect provides no audio sink to route to.
+    kdeconnect_manager_ = std::make_unique<KdeConnectManager>();
+    if (kdeconnect_manager_->start()) {
+        kdeconnect_manager_->set_devices_changed_callback(
+            [this](const std::vector<KdeDeviceInfo>& devices) {
+                emit_kde_devices_changed(devices);
+            });
+        kdeconnect_manager_->refresh();
+    } else {
+        kdeconnect_manager_.reset();
+    }
+
 
     // CAVA visualizer for external/system audio capture (optional).
     cava_visualizer_ = std::make_unique<CavaVisualizer>();
@@ -720,6 +734,11 @@ void BackendController::shutdown() {
         library_manager_->set_scan_progress_callback(nullptr);
         library_manager_->set_scan_finished_callback(nullptr);
         library_manager_->set_error_callback(nullptr);
+    }
+    if (kdeconnect_manager_) {
+        kdeconnect_manager_->set_devices_changed_callback(nullptr);
+        kdeconnect_manager_->stop();
+        kdeconnect_manager_.reset();
     }
     if (file_watcher_) file_watcher_->set_event_callback(nullptr);
     if (cava_visualizer_) cava_visualizer_->set_points_callback(nullptr);
@@ -2764,6 +2783,21 @@ size_t BackendController::get_queue_index() const {
     return queue_manager_->current_index();
 }
 
+std::vector<KdeDeviceInfo> BackendController::get_kde_devices() const {
+    if (!kdeconnect_manager_) return {};
+    return kdeconnect_manager_->devices();
+}
+
+bool BackendController::kde_ping_device(const std::string& device_id) {
+    if (!kdeconnect_manager_) return false;
+    return kdeconnect_manager_->ping_device(device_id);
+}
+
+bool BackendController::kde_ring_device(const std::string& device_id) {
+    if (!kdeconnect_manager_) return false;
+    return kdeconnect_manager_->ring_device(device_id);
+}
+
 void BackendController::persist_queue() {
     if (!storage_) return;
     std::string encoded;
@@ -3099,6 +3133,13 @@ void BackendController::emit_queue_changed() {
     std::vector<std::string> queue_ids(dq.begin(), dq.end());
     for (auto& cb : queue_changed_callbacks_) {
         if (cb) cb(queue_ids);
+    }
+}
+
+void BackendController::emit_kde_devices_changed(
+    const std::vector<KdeDeviceInfo>& devices) {
+    for (auto& cb : kde_devices_changed_callbacks_) {
+        if (cb) cb(devices);
     }
 }
 

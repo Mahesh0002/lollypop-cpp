@@ -37,6 +37,7 @@ class Dispatcher;
 #include "audio_engine.hpp"
 #include "mpris_manager.hpp"
 #include "mpris_server.hpp"
+#include "kdeconnect_manager.hpp"
 #include "library_scanner.hpp"
 #include "library_manager.hpp"
 #include "lyrics_manager.hpp"
@@ -228,6 +229,11 @@ public:
     std::vector<std::string> get_queue_view() const;
     size_t get_queue_index() const;
 
+    // KDE Connect devices (phone paired via kdeconnectd, if running).
+    std::vector<KdeDeviceInfo> get_kde_devices() const override;
+    bool kde_ping_device(const std::string& device_id) override;
+    bool kde_ring_device(const std::string& device_id) override;
+
     // Playback source selection
     void set_playback_source_internal();
     void set_playback_source_external();
@@ -288,6 +294,9 @@ public:
     }
     void add_queue_changed_callback(QueueChangedCallback cb) {
         queue_changed_callbacks_.push_back(std::move(cb));
+    }
+    void add_kde_devices_changed_callback(KdeDevicesChangedCallback cb) override {
+        kde_devices_changed_callbacks_.push_back(std::move(cb));
     }
     void add_visualization_changed_callback(VisualizationCallback cb) {
         visualization_callbacks_.push_back(std::move(cb));
@@ -364,6 +373,7 @@ private:
     std::shared_ptr<AudioEngine> audio_engine_;
     std::shared_ptr<MprisManager> mpris_manager_;
     std::unique_ptr<MprisServer> mpris_server_;
+    std::unique_ptr<KdeConnectManager> kdeconnect_manager_;
     std::unique_ptr<LibraryScanner> library_scanner_;
     std::unique_ptr<FileWatcher> file_watcher_;
     std::unique_ptr<CavaVisualizer> cava_visualizer_;
@@ -403,6 +413,7 @@ private:
     std::vector<PlaybackStateChangedCallback> playback_state_changed_callbacks_;
     std::vector<BufferingChangedCallback> buffering_changed_callbacks_;
     std::vector<QueueChangedCallback> queue_changed_callbacks_;
+    std::vector<KdeDevicesChangedCallback> kde_devices_changed_callbacks_;
     std::vector<VisualizationCallback> visualization_callbacks_;
     std::vector<std::function<void()>> library_changed_callbacks_;
     std::vector<ShuffleChangedCallback> shuffle_changed_callbacks_;
@@ -564,6 +575,7 @@ private:
     void emit_position_changed(double position, double duration);
     void emit_playback_state_changed(bool playing);
     void emit_queue_changed();
+    void emit_kde_devices_changed(const std::vector<KdeDeviceInfo>& devices);
     void emit_visualization_changed(const std::vector<float>& points);
     void emit_library_changed();
     void invalidate_read_caches();

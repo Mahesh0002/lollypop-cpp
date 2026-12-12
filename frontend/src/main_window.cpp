@@ -570,6 +570,12 @@ void MainWindow::connect_backend() {
         fullscreen_player_->set_queue(backend->get_queue_view());
     });
 
+    // KDE Connect phone state → bottom-bar phone button.
+    backend->add_kde_devices_changed_callback(
+        [this](const std::vector<KdeDeviceInfo>& devices) {
+            bottom_playback_->set_kde_devices(devices);
+        });
+
     // Seed panels with current backend state. initialize() emits the initial
     // track-changed signal before these callbacks exist, so explicitly seed
     // track info and request lyrics for a restored/current track.
@@ -609,6 +615,7 @@ void MainWindow::connect_backend() {
 
     bottom_playback_->set_shuffle(backend->get_shuffle());
     bottom_playback_->set_loop(backend->get_repeat_one());
+    bottom_playback_->set_kde_devices(backend->get_kde_devices());
 
     // Library changed (scan finished, file watcher event, like/favourite
     // change) → refresh the page the user is currently looking at.

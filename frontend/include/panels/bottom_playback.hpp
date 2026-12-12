@@ -14,6 +14,9 @@
 #include <gtk/gtk.h>
 #include <memory>
 #include <string>
+#include <vector>
+
+#include "services/IPlayerService.hpp"
 
 namespace lollypop {
 
@@ -39,6 +42,9 @@ public:
     void set_shuffle(bool enabled);
     void set_loop(bool enabled);
 
+    // Paired KDE Connect devices; updates the phone button + popover.
+    void set_kde_devices(const std::vector<KdeDeviceInfo>& devices);
+
 private:
     MainWindow* main_window_;
     GtkWidget* main_box_;
@@ -57,11 +63,16 @@ private:
     GtkWidget* pip_button_;
     GtkWidget* shuffle_button_;
     GtkWidget* loop_button_;
+    GtkWidget* phone_button_ = nullptr;
+    GtkWidget* phone_popover_ = nullptr;
+    GtkWidget* phone_popover_box_ = nullptr;
+    std::vector<KdeDeviceInfo> kde_devices_;
     // Set while programmatically syncing toggle buttons so the "toggled"
     // handlers do not echo the change back to the backend.
     bool updating_controls_ = false;
 
     void setup_ui();
+    void rebuild_phone_popover();
     void create_row();
     void create_progress(GtkWidget* parent);
     void create_right_section();
@@ -71,6 +82,9 @@ private:
     static void on_pip_clicked(GtkButton* button, gpointer user_data);
     static void on_shuffle_toggled(GtkToggleButton* button, gpointer user_data);
     static void on_loop_toggled(GtkToggleButton* button, gpointer user_data);
+    static void on_phone_clicked(GtkButton* button, gpointer user_data);
+    static void on_kde_ping_clicked(GtkButton* button, gpointer user_data);
+    static void on_kde_ring_clicked(GtkButton* button, gpointer user_data);
 };
 
 } // namespace lollypop

@@ -35,12 +35,18 @@ BottomPlayback::BottomPlayback(MainWindow* main_window)
       right_box_(nullptr),
       pip_button_(nullptr),
       shuffle_button_(nullptr),
-      loop_button_(nullptr) {
+      loop_button_(nullptr),
+      phone_button_(nullptr) {
     setup_ui();
 
     if (main_window_) {
         if (auto* backend = main_window_->get_backend()) {
             progress_wave_->set_can_seek(backend->can_seek());
+            backend->add_kde_devices_changed_callback(
+                [this](const std::vector<KdeDeviceInfo>& devices) {
+                    set_kde_devices(devices);
+                });
+            set_kde_devices(backend->get_kde_devices());
         }
     }
 }
@@ -226,6 +232,24 @@ void BottomPlayback::create_right_section() {
     safe_box_append(GTK_BOX(modes_box), loop_button_);
     safe_box_append(GTK_BOX(right_box_), modes_box);
 
+    // KDE Connect phone button: sensitive only while a device is paired.
+    phone_button_ = gtk_button_new();
+    gtk_button_set_has_frame(GTK_BUTTON(phone_button_), FALSE);
+    gtk_widget_add_css_class(phone_button_, "bottom-playback-pip-button");
+    GtkWidget* phone_icon = gtk_image_new_from_icon_name("phone-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(phone_icon), 22);
+    safe_button_set_child(GTK_BUTTON(phone_button_), phone_icon);
+    g_signal_connect(phone_button_, "clicked", G_CALLBACK(on_phone_clicked), this);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(phone_button_),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "KDE Connect phone", -1);
+    gtk_widget_set_tooltip_text(phone_button_, "No KDE Connect phone");
+    gtk_widget_set_sensitive(phone_button_, FALSE);
+    gtk_widget_set_margin_end(phone_button_, 4);
+    gtk_widget_set_size_request(phone_button_, 30, 30);
+    gtk_widget_set_visible(phone_button_, TRUE);
+    safe_box_append(GTK_BOX(right_box_), phone_button_);
+
     pip_button_ = gtk_button_new();
     gtk_button_set_has_frame(GTK_BUTTON(pip_button_), FALSE);
     gtk_widget_add_css_class(pip_button_, "bottom-playback-pip-button");
@@ -344,6 +368,131 @@ void BottomPlayback::on_loop_toggled(GtkToggleButton* button, gpointer user_data
         if (auto* backend = self->main_window_->get_backend()) {
             backend->set_repeat_one(gtk_toggle_button_get_active(button));
         }
+    }
+}
+
+void BottomPlayback::set_kde_devices(
+    const std::vector<KdeDeviceInfo>& devices) {
+    kde_devices_ = devices;
+    if (phone_button_ == nullptr) return;
+
+    const KdeDeviceInfo* paired = nullptr;
+    for (const auto& device : kde_devices_) {
+        if (device.paired) {
+            paired = &device;
+            break;
+        }
+    }
+    gtk_widget_set_sensitive(phone_button_, paired != nullptr);
+    if (paired != nullptr) {
+        const std::string tip =
+            paired->reachable
+                ? paired->name + " (KDE Connect, reachable)"
+                : paired->name + " (KDE Connect, offline)";
+        gtk_widget_set_tooltip_text(phone_button_, tip.c_str());
+    } else {
+        gtk_widget_set_tooltip_text(phone_button_,
+                                    "No KDE Connect phone");
+    }
+    if (phone_popover_ != nullptr) rebuild_phone_popover();
+}
+
+void BottomPlayback::rebuild_phone_popover() {
+    if (phone_popover_box_ == nullptr) return;
+    GtkBox* box = GTK_BOX(phone_popover_box_);
+    GtkWidget* child = nullptr;
+    while ((child = gtk_widget_get_first_child(phone_popover_box_)) != nullptr) {
+        gtk_box_remove(box, child);
+    }
+
+    if (kde_devices_.empty()) {
+        GtkWidget* empty = gtk_label_new("No paired KDE Connect device");
+        gtk_label_set_xalign(GTK_LABEL(empty), 0.0);
+        safe_box_append(box, empty);
+        return;
+    }
+
+    for (const auto& device : kde_devices_) {
+        const std::string heading =
+            device.name +
+            (device.reachable ? " — reachable" : " — offline");
+        GtkWidget* title = gtk_label_new(heading.c_str());
+        gtk_widget_add_css_class(title, "bottom-playback-title");
+        gtk_label_set_xalign(GTK_LABEL(title), 0.0);
+        safe_box_append(box, title);
+
+        if (device.media_remote) {
+            GtkWidget* remote = gtk_label_new(
+                "Can control Lollypop playback from the phone");
+            gtk_label_set_xalign(GTK_LABEL(remote), 0.0);
+            safe_box_append(box, remote);
+        }
+        if (device.media_control) {
+            GtkWidget* control = gtk_label_new(
+                "Lollypop can control the phone's media player");
+            gtk_label_set_xalign(GTK_LABEL(control), 0.0);
+            safe_box_append(box, control);
+        }
+
+        GtkWidget* actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        GtkWidget* ping_button = gtk_button_new_with_label("Ping");
+        g_object_set_data_full(G_OBJECT(ping_button), "kde-device-id",
+                               g_strdup(device.id.c_str()), g_free);
+        g_signal_connect(ping_button, "clicked",
+                         G_CALLBACK(on_kde_ping_clicked), this);
+        gtk_widget_set_sensitive(ping_button, device.reachable);
+        safe_box_append(GTK_BOX(actions), ping_button);
+
+        GtkWidget* ring_button = gtk_button_new_with_label("Ring phone");
+        g_object_set_data_full(G_OBJECT(ring_button), "kde-device-id",
+                               g_strdup(device.id.c_str()), g_free);
+        g_signal_connect(ring_button, "clicked",
+                         G_CALLBACK(on_kde_ring_clicked), this);
+        gtk_widget_set_sensitive(ring_button, device.reachable);
+        safe_box_append(GTK_BOX(actions), ring_button);
+        safe_box_append(box, actions);
+    }
+}
+
+void BottomPlayback::on_phone_clicked(GtkButton*, gpointer user_data) {
+    auto* self = static_cast<BottomPlayback*>(user_data);
+    if (self->phone_popover_ == nullptr) {
+        self->phone_popover_ = gtk_popover_new();
+        gtk_widget_set_parent(self->phone_popover_, self->phone_button_);
+        self->phone_popover_box_ =
+            gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+        gtk_widget_set_margin_start(self->phone_popover_box_, 12);
+        gtk_widget_set_margin_end(self->phone_popover_box_, 12);
+        gtk_widget_set_margin_top(self->phone_popover_box_, 12);
+        gtk_widget_set_margin_bottom(self->phone_popover_box_, 12);
+        gtk_popover_set_child(GTK_POPOVER(self->phone_popover_),
+                              self->phone_popover_box_);
+        self->rebuild_phone_popover();
+    }
+    gtk_popover_popup(GTK_POPOVER(self->phone_popover_));
+}
+
+void BottomPlayback::on_kde_ping_clicked(GtkButton* button,
+                                         gpointer user_data) {
+    auto* self = static_cast<BottomPlayback*>(user_data);
+    const char* id =
+        static_cast<const char*>(g_object_get_data(G_OBJECT(button),
+                                                   "kde-device-id"));
+    if (id == nullptr || !self->main_window_) return;
+    if (auto* backend = self->main_window_->get_backend()) {
+        backend->kde_ping_device(id);
+    }
+}
+
+void BottomPlayback::on_kde_ring_clicked(GtkButton* button,
+                                         gpointer user_data) {
+    auto* self = static_cast<BottomPlayback*>(user_data);
+    const char* id =
+        static_cast<const char*>(g_object_get_data(G_OBJECT(button),
+                                                   "kde-device-id"));
+    if (id == nullptr || !self->main_window_) return;
+    if (auto* backend = self->main_window_->get_backend()) {
+        backend->kde_ring_device(id);
     }
 }
 
