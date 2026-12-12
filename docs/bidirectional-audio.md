@@ -91,9 +91,11 @@ perceptually near-transparent for music; SBC fallback (328 kbps) is
 audibly fine but softer. It is never bit-perfect FLAC, and latency is
 ~150–250 ms (music only, not video lip-sync).
 
-Stability settings applied: `tools/bluetooth/52-bt-a2dp-stable.conf`
+Optional stability tweak: `tools/bluetooth/52-bt-a2dp-stable.conf`
 disables WirePlumber profile autoswitching (prevents HFP/mSBC mono
-downgrade when call audio appears) and enables SBC XQ. On the phone,
+downgrade when call audio appears) and enables SBC XQ. It was tried
+and reverted on this machine (stock WirePlumber restored); install
+only if BT profile flapping is observed. On the phone,
 keep **Media Audio** on and turn **Phone calls** off for music use.
 Keep both devices on 5 GHz Wi-Fi (less 2.4 GHz BT coexistence
 interference), line-of-sight, and the laptop lid open (antenna).
