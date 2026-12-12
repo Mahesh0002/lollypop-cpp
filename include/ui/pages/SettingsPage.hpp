@@ -22,7 +22,7 @@ class MainWindow;
 class SettingsPage : public LibraryPage {
 public:
     SettingsPage(MainWindow* main_window, ILibraryService* library_service);
-    ~SettingsPage() override = default;
+    ~SettingsPage() override;
 
     SettingsPage(const SettingsPage&) = delete;
     SettingsPage& operator=(const SettingsPage&) = delete;
@@ -44,8 +44,13 @@ private:
     GtkWidget* font_scale_ = nullptr;
     GtkWidget* font_scale_value_ = nullptr;
     GtkWidget* output_dropdown_ = nullptr;
+    GtkStringList* output_model_ = nullptr;
     std::vector<std::string> output_device_names_;
     bool updating_output_ = false;
+    bool output_rebuild_scheduled_ = false;
+    // Guards deferred rebuilds scheduled from backend callbacks: set to
+    // false in the destructor so a pending idle never touches this page.
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 
     MainWindow* main_window_;
     ILibraryService* library_service_;
@@ -53,6 +58,7 @@ private:
     void setup_ui();
     void rebuild_roots();
     void rebuild_output_devices();
+    void schedule_output_rebuild();
     void on_add_folder_clicked();
     void finish_add_folder(GFile* file);
 

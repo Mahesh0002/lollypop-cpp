@@ -53,9 +53,21 @@ SettingsPage::SettingsPage(MainWindow* main_window,
     setup_ui();
     if (main_window_) {
         if (auto* backend = main_window_->get_backend()) {
+            // Deferred: this callback fires synchronously from inside the
+            // dropdown's notify::selected handler when the user picks an
+            // item. Rebuilding the model there destroys the item GTK is
+            // mid-activation on (use-after-free, observed SIGSEGV).
             backend->add_output_device_changed_callback(
-                [this](const std::string&) { rebuild_output_devices(); });
+                [this](const std::string&) { schedule_output_rebuild(); });
         }
+    }
+}
+
+SettingsPage::~SettingsPage() {
+    *alive_ = false;
+    if (output_model_ != nullptr) {
+        g_object_unref(output_model_);
+        output_model_ = nullptr;
     }
 }
 
@@ -217,7 +229,16 @@ void SettingsPage::rebuild_output_devices() {
     output_device_names_.clear();
     output_device_names_.push_back("");
 
-    GtkStringList* model = gtk_string_list_new(nullptr);
+    // Persistent model, spliced in place: never swap the dropdown's
+    // model (that destroys list items GTK may still be activating).
+    if (output_model_ == nullptr) {
+        output_model_ = gtk_string_list_new(nullptr);
+        gtk_drop_down_set_model(GTK_DROP_DOWN(output_dropdown_),
+                                G_LIST_MODEL(output_model_));
+    }
+    GtkStringList* model = output_model_;
+    gtk_string_list_splice(
+        model, 0, g_list_model_get_n_items(G_LIST_MODEL(model)), nullptr);
     gtk_string_list_append(model, "System default");
 
     std::string current;
@@ -235,9 +256,6 @@ void SettingsPage::rebuild_output_devices() {
     }
 
     updating_output_ = true;
-    gtk_drop_down_set_model(GTK_DROP_DOWN(output_dropdown_),
-                            G_LIST_MODEL(model));
-    g_object_unref(model);
     guint selected = 0;
     for (size_t i = 0; i < output_device_names_.size(); ++i) {
         if (output_device_names_[i] == current) {
@@ -247,6 +265,29 @@ void SettingsPage::rebuild_output_devices() {
     }
     gtk_drop_down_set_selected(GTK_DROP_DOWN(output_dropdown_), selected);
     updating_output_ = false;
+}
+
+void SettingsPage::schedule_output_rebuild() {
+    if (output_rebuild_scheduled_) return;
+    output_rebuild_scheduled_ = true;
+
+    struct Payload {
+        std::shared_ptr<bool> alive;
+        SettingsPage* self;
+    };
+    auto* payload = new Payload{alive_, this};
+    g_idle_add_full(
+        G_PRIORITY_DEFAULT_IDLE,
+        [](gpointer data) -> gboolean {
+            auto* pending = static_cast<Payload*>(data);
+            if (pending->alive && *pending->alive && pending->self != nullptr) {
+                pending->self->output_rebuild_scheduled_ = false;
+                pending->self->rebuild_output_devices();
+            }
+            delete pending;
+            return G_SOURCE_REMOVE;
+        },
+        payload, nullptr);
 }
 
 void SettingsPage::on_output_device_changed(GtkDropDown* dropdown,
