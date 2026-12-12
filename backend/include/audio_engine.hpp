@@ -52,9 +52,9 @@ public:
     void set_volume(double volume);  // 0.0 - 1.0
     double get_volume() const;
 
-    // Output sink routing. Empty name = system default sink. Applies to
-    // the live pulsesink when a track is loaded (pipeline is rebuilt at
-    // the same position/state) and to every future pipeline.
+    // Output sink routing. Empty name = system default sink. Retargets
+    // the live pulsesink immediately (no pipeline rebuild) and applies
+    // to every future pipeline.
     void set_output_device(const std::string& sink_name);
     std::string get_output_device() const;
     // Enumerated sinks via pactl; empty when pactl is unavailable.

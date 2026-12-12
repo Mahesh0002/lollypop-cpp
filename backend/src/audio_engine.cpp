@@ -1057,58 +1057,31 @@ void AudioEngine::set_output_device(const std::string& sink_name) {
     if (!impl) return;
 
     impl->output_device = sink_name;
-    const auto apply_to_element = [impl, &sink_name]() {
-        if (impl->autoaudiosink != nullptr &&
-            g_object_class_find_property(
-                G_OBJECT_GET_CLASS(impl->autoaudiosink), "device") != nullptr) {
-            g_object_set(impl->autoaudiosink, "device",
-                         sink_name.empty() ? nullptr : sink_name.c_str(),
-                         nullptr);
+    if (impl->autoaudiosink == nullptr ||
+        g_object_class_find_property(G_OBJECT_GET_CLASS(impl->autoaudiosink),
+                                     "device") == nullptr) {
+        // No live element to retarget; build_pipeline() applies
+        // impl->output_device to the next pipeline.
+        return;
+    }
+
+    std::string target = sink_name;
+    if (target.empty()) {
+        // pulsesink ignores a NULL device on a live stream (verified:
+        // setting NULL does not move an open stream), so resolve the
+        // current default sink and name it explicitly.
+        target = trim_line(run_pactl({"pactl", "get-default-sink"}));
+        if (target.empty()) {
+            // Leave the live stream where it is; new pipelines still
+            // get the system default (no "device" set at build time).
+            return;
         }
-    };
-    apply_to_element();
-
-    // pulsesink only opens its stream with the device set at pipeline
-    // build time, so a mid-track switch rebuilds the pipeline at the
-    // same position/state (same path as error recovery).
-    if (!impl->pipeline || impl->last_loaded_file.empty() ||
-        impl->current_state == PlaybackState::Stopped) {
-        return;
     }
 
-    const bool was_playing = impl->current_state == PlaybackState::Playing;
-    double position = 0.0;
-    if (const auto current = get_position()) {
-        position = *current;
-    }
-    const std::string file = impl->last_loaded_file;
-
-    impl->destroy_pipeline();
-    impl->current_state = PlaybackState::Stopped;
-    impl->audio_pad_linked = false;
-    impl->seek_pending.store(false);
-    impl->load_generation++;
-
-    if (!impl->build_pipeline(file)) {
-        impl->destroy_pipeline();
-        return;
-    }
-    impl->remove_sources();
-    GstBus* bus = gst_pipeline_get_bus(GST_PIPELINE(impl->pipeline));
-    impl->bus_watch_id = gst_bus_add_watch(bus, Impl::bus_callback, this);
-    gst_object_unref(bus);
-    impl->position_timeout_id =
-        g_timeout_add(33, Impl::position_timeout, this);
-
-    if (!load_track(file)) {
-        return;
-    }
-    if (position > 0.5) {
-        seek(position);
-    }
-    if (was_playing) {
-        play();
-    }
+    // pulsesink reopens its stream with the new device when the property
+    // changes on a live pipeline (verified on PipeWire): instant switch
+    // with no pipeline rebuild, no UI-thread stall, position preserved.
+    g_object_set(impl->autoaudiosink, "device", target.c_str(), nullptr);
 }
 
 void AudioEngine::set_gapless_enabled(bool enabled) {

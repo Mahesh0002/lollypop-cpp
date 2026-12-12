@@ -78,8 +78,9 @@ this codebase:
 
 `AudioEngine::set_output_device()` routes the live `pulsesink` to any
 named sink (Settings → Audio output; persisted as
-`player.output_device`; mid-track switches rebuild the pipeline at the
-same position). Sink list comes from `pactl list sinks`.
+`player.output_device`; mid-track switches retarget the live
+pulsesink's `device` property instantly, position preserved). Sink
+list comes from `pactl list sinks`.
 
 Bidirectional setup (Snapcast laptop→phone + scrcpy phone→laptop) is
 documented in `docs/bidirectional-audio.md`; installable templates are
