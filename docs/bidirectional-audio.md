@@ -74,3 +74,29 @@ Screen mirroring is the same command without `--no-video`.
 | Phone Snapcast app / Snapweb → `192.168.29.237` | Client listed in `Server.GetStatus`; stream `playing` while music plays |
 | `adb devices` after pairing | Phone listed, no `unauthorized` |
 | `scrcpy --no-video ...` | Phone audio audible on laptop speakers; no scrcpy window |
+
+## Phone → laptop via Bluetooth media output (no developer settings)
+
+The phone's media-output picker lists A2DP audio sinks. This laptop
+registers as one (BlueZ `A2DPSink` endpoints via PipeWire/WirePlumber,
+incl. `aptx_hd`), so after normal Bluetooth pairing the phone shows
+**archlinux** as a media-output target. Selecting it plays phone audio
+on the laptop speakers. Verified on this machine: phone bonded,
+`Audio Source` + `A2DP` UUIDs present, aptX HD negotiated in the
+phone UI, `libspa-codec-bluez5-aptx.so` present.
+
+Quality: Bluetooth is lossy regardless of codec — phone resamples to
+48 kHz and encodes. aptX HD (576 kbps, up to 24-bit/48 kHz) is
+perceptually near-transparent for music; SBC fallback (328 kbps) is
+audibly fine but softer. It is never bit-perfect FLAC, and latency is
+~150–250 ms (music only, not video lip-sync).
+
+Stability settings applied: `tools/bluetooth/52-bt-a2dp-stable.conf`
+disables WirePlumber profile autoswitching (prevents HFP/mSBC mono
+downgrade when call audio appears) and enables SBC XQ. On the phone,
+keep **Media Audio** on and turn **Phone calls** off for music use.
+Keep both devices on 5 GHz Wi-Fi (less 2.4 GHz BT coexistence
+interference), line-of-sight, and the laptop lid open (antenna).
+
+Reverse direction (laptop picker showing the phone) is not possible
+this way — Android is not an A2DP sink. Use Snapcast for that leg.
