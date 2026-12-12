@@ -27,12 +27,13 @@ AppleAlbumTile::AppleAlbumTile(const Album& album, int tile_size,
     : album_(album),
       tile_width_(tile_size > 0 ? tile_size : kDefaultTileSize),
       tile_height_(tile_width_),
+      base_size_(tile_width_),
       show_favorite_(show_favorite),
       reveal_scrim_on_hover_(reveal_scrim_on_hover) {
     setup_ui();
 }
 
-AppleAlbumTile::~AppleAlbumTile() { if (fit_tick_id_ != 0 && widget_) { gtk_widget_remove_tick_callback(widget_.get(), fit_tick_id_); fit_tick_id_ = 0; } }
+AppleAlbumTile::~AppleAlbumTile() { *alive_ = false; if (favorite_press_idle_id_ != 0) { g_source_remove(favorite_press_idle_id_); favorite_press_idle_id_ = 0; } if (fit_tick_id_ != 0 && widget_) { gtk_widget_remove_tick_callback(widget_.get(), fit_tick_id_); fit_tick_id_ = 0; } }
 
 void AppleAlbumTile::fit_to_width(int width) { apply_size(width); }
 
@@ -71,8 +72,19 @@ gboolean AppleAlbumTile::fit_to_parent(GtkWidget*, GdkFrameClock*, gpointer user
 
     // FlowBox wraps each tile in a cell; its width is already the column width.
     const int width = gtk_widget_get_width(parent);
-    if (width > 0 && width != self->tile_width_) {
-        self->apply_size(width);
+    if (width <= 0) return G_SOURCE_CONTINUE;
+
+    // A sparse row (for example a genre with a single album) stretches its
+    // cells to fill the line. Keep the tile at its nominal size in that case
+    // so it does not balloon; only shrink when the cell is genuinely narrower.
+    if (width > self->base_size_) {
+        if (self->tile_width_ != self->base_size_) {
+            self->apply_size(self->base_size_);
+        }
+        gtk_widget_set_halign(self->widget_.get(), GTK_ALIGN_START);
+    } else {
+        gtk_widget_set_halign(self->widget_.get(), GTK_ALIGN_FILL);
+        if (width != self->tile_width_) self->apply_size(width);
     }
     return G_SOURCE_CONTINUE;
 }
@@ -385,7 +397,7 @@ self->refresh_favorite_state();
 
 gboolean AppleAlbumTile::on_favorite_pressed(GtkGestureClick*, int, double, double, gpointer user_data) { if (auto* self = static_cast<AppleAlbumTile*>(user_data)) { self->favorite_press_active_ = true; } return FALSE; }
 
-gboolean AppleAlbumTile::on_favorite_released(GtkGestureClick*, int, double, double, gpointer user_data) { if (auto* self = static_cast<AppleAlbumTile*>(user_data)) { g_idle_add(clear_favorite_press, self); } return FALSE; }
+gboolean AppleAlbumTile::on_favorite_released(GtkGestureClick*, int, double, double, gpointer user_data) { if (auto* self = static_cast<AppleAlbumTile*>(user_data)) { struct FavData { std::shared_ptr<bool> alive; AppleAlbumTile* self; }; auto* data = new FavData{self->alive_, self}; self->favorite_press_idle_id_ = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, [](gpointer d) -> gboolean { auto* p = static_cast<FavData*>(d); if (p->alive && *p->alive && p->self) { p->self->favorite_press_idle_id_ = 0; p->self->favorite_press_active_ = false; } return G_SOURCE_REMOVE; }, data, [](gpointer d) { delete static_cast<FavData*>(d); }); } return FALSE; }
 
 gboolean AppleAlbumTile::clear_favorite_press(gpointer user_data) { if (auto* self = static_cast<AppleAlbumTile*>(user_data)) { self->favorite_press_active_ = false; } return G_SOURCE_REMOVE; }
 

@@ -75,6 +75,10 @@ std::optional<CacheEntry> ArtworkCache::lookup(const std::string& key,
     lru_order_.push_back(composite);
     it->second.lru_it = std::prev(lru_order_.end());
 
+    // Hand out an owned ref taken under the mutex: eviction/store on another
+    // thread may unref the cache's ref as soon as we unlock, so the caller
+    // must own a ref for as long as it uses the texture.
+    if (it->second.texture) g_object_ref(it->second.texture);
     return it->second;
 }
 

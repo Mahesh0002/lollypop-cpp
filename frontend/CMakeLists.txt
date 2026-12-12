@@ -47,6 +47,7 @@ set(FRONTEND_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/ArtistDetailPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/ArtistsPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/FavouriteAlbumsPage.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/GenreDetailPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/GenresPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/LikedMusicPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/PlaylistsPage.cpp
@@ -94,6 +95,7 @@ set(FRONTEND_HEADERS
     ${CMAKE_SOURCE_DIR}/include/ui/pages/ArtistDetailPage.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/pages/ArtistsPage.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/pages/FavouriteAlbumsPage.hpp
+    ${CMAKE_SOURCE_DIR}/include/ui/pages/GenreDetailPage.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/pages/GenresPage.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/pages/LikedMusicPage.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/pages/PlaylistsPage.hpp

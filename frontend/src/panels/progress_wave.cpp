@@ -198,6 +198,7 @@ void ProgressWave::set_scheme(bool dark) {
 }
 
 void ProgressWave::set_can_seek(bool can_seek) {
+    if (can_seek_ == can_seek) return;  // called per position tick (FE-3)
     can_seek_ = can_seek;
     if (!can_seek_ && seeking_) {
         seeking_ = false;

@@ -377,6 +377,15 @@ private:
         std::shared_ptr<bool> alive;
     };
     unsigned int startup_idle_id_ = 0;
+    // CTL-3: g_idle_add sources that capture `this`; tracked so shutdown()
+    // can remove them before teardown instead of firing into a dead object.
+    std::mutex idle_sources_mutex_;
+    std::vector<guint> idle_source_ids_;
+    // CTL-1: notifiers for in-flight LyricsFetchWait condition variables,
+    // woken when workers_alive_ is cleared so shutdown does not stall.
+    std::mutex lyrics_waits_mutex_;
+    std::vector<std::pair<uint64_t, std::function<void()>>> lyrics_wait_notifiers_;
+    std::atomic<uint64_t> next_lyrics_wait_id_{0};
     DeferredInitContext* startup_idle_context_ = nullptr;
     std::shared_ptr<bool> startup_alive_;
 
@@ -439,6 +448,9 @@ private:
     std::vector<std::string> shuffle_history_;
     size_t shuffle_history_index_ = 0;
     bool restoring_playback_ = false;
+    // CTL-5: set once the user starts playback / sets a queue, so the
+    // deferred saved-queue restore never clobbers their choice.
+    bool user_started_playback_ = false;
     // shutdown() can be invoked explicitly and again from the destructor.
     bool shutdown_complete_ = false;
 
@@ -518,6 +530,13 @@ private:
     void dispatch_lyrics_result();
 
     void spawn_background_worker(std::function<void(const WorkerAliveToken&)> work);
+    void track_idle_source(guint id);
+    void untrack_idle_source(guint id);
+    void remove_tracked_idle_sources();
+    void schedule_idle_library_changed();
+    uint64_t register_lyrics_wait(std::function<void()> notify);
+    void unregister_lyrics_wait(uint64_t id);
+    void notify_lyrics_waits();
     void join_background_workers();
 
     void process_file_event(const FileEvent& event);

@@ -69,6 +69,7 @@ private:
     ILibraryService* library_service_;
     std::string current_album_id_;
     Album current_album_;
+    std::vector<std::string> current_track_ids_;
     std::vector<std::unique_ptr<TrackRow>> track_rows_;
 
     void setup_ui();
@@ -77,7 +78,7 @@ private:
     static void on_track_played_trampoline(GtkButton* button, gpointer user_data);
     static void on_album_play_trampoline(GtkButton* button, gpointer user_data);
     static void on_album_shuffle_trampoline(GtkButton* button, gpointer user_data);
-    void on_track_played(const Track& track);
+    void on_track_played(const Track& track, size_t index);
     void on_track_liked(const Track& track, bool liked);
     void on_album_play();
     void on_album_shuffle();

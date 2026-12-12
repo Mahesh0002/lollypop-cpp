@@ -368,9 +368,28 @@ void FullscreenPlayer::update_backdrop(const std::string& artwork_path) {
         return;
     }
 
+    // Load at screen/native-backed resolution when possible (fullscreen
+    // background stretches across the whole window, so low-res looks bad).
+    int target = 3000;
+    if (root_) {
+        GdkSurface* surface = gtk_native_get_surface(gtk_widget_get_native(root_));
+        if (surface) {
+            GdkDisplay* display = gdk_surface_get_display(surface);
+            GdkMonitor* monitor = display ? gdk_display_get_monitor_at_surface(display, surface) : nullptr;
+            if (monitor) {
+                GdkRectangle geom{};
+                gdk_monitor_get_geometry(monitor, &geom);
+                const double scale = gdk_surface_get_scale_factor(surface);
+                target = std::max(target,
+                    static_cast<int>(std::max(geom.width, geom.height) * scale));
+            }
+        }
+    }
+    target = std::clamp(target, 1600, 6000);
+
     GError* error = nullptr;
     GdkPixbuf* src = gdk_pixbuf_new_from_file_at_scale(
-        artwork_path.c_str(), 1600, 1600, TRUE, &error);
+        artwork_path.c_str(), target, target, TRUE, &error);
     if (!src) {
         if (error) g_error_free(error);
         gtk_picture_set_paintable(GTK_PICTURE(backdrop_picture_), nullptr);
@@ -391,7 +410,8 @@ void FullscreenPlayer::update_backdrop(const std::string& artwork_path) {
         return;
     }
 
-    const int blur_w = std::clamp(w, 640, 1280);
+    // Keep blur source close to the loaded/source resolution (capped for memory).
+    const int blur_w = std::clamp(w, 640, 3000);
     const int blur_h = std::max(1, (h * blur_w) / w);
     GdkPixbuf* blurred = gdk_pixbuf_scale_simple(small, blur_w, blur_h, GDK_INTERP_BILINEAR);
     g_object_unref(small);

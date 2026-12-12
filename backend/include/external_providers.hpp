@@ -8,6 +8,7 @@
 #pragma once
 
 #include <string>
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <vector>
@@ -79,6 +80,17 @@ public:
                                          const std::string& cache_dir,
                                          const std::string& key);
 
+    // Parse a Cover Art Archive response body (separated for unit testing).
+    static std::optional<ArtworkResult> parse_cover_art_for_release(
+        const std::string& json_body, const std::string& release_mbid);
+    static std::optional<ArtworkResult> parse_cover_art_for_artist(
+        const std::string& json_body, const std::string& artist_mbid);
+
+    // Magic-byte check for downloaded artwork (separated for unit testing).
+    // WebP requires the full 12-byte RIFF....WEBP header.
+    static bool is_valid_image_header(const unsigned char* header,
+                                      std::size_t size);
+
     // Set custom user agent
     static void set_user_agent(const std::string& ua);
 
@@ -125,7 +137,7 @@ public:
         int disc_number = 0;
         std::string artwork_url_100;
         std::string artwork_url_600;
-        std::string artwork_url_1200;
+        std::string artwork_url_max;  // highest-resolution URL (CDN-clamped)
         std::string artwork_url;  // best available artwork URL
     };
 

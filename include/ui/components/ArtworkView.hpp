@@ -71,6 +71,7 @@ private:
     int preferred_width_ = 56;
     int preferred_height_ = 56;
     bool has_artwork_ = false;
+    gulong map_handler_id_ = 0;  // FE-2: disconnected in the destructor
     double corner_radius_ = 12.0;
 
     static ArtworkCache* cache_;

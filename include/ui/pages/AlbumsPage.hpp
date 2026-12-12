@@ -33,7 +33,8 @@ public:
         RecentlyAdded,
     };
 
-    AlbumsPage(MainWindow* main_window, ILibraryService* library_service);
+    AlbumsPage(MainWindow* main_window, ILibraryService* library_service,
+               bool favourites_only = false);
     ~AlbumsPage();
 
     AlbumsPage(const AlbumsPage&) = delete;
@@ -63,6 +64,7 @@ private:
 
     MainWindow* main_window_;
     ILibraryService* library_service_;
+    bool favourites_only_ = false;
     std::vector<std::unique_ptr<AppleAlbumTile>> album_tiles_;
     std::unordered_set<std::string> favourite_album_ids_;
     SortMode sort_mode_ = SortMode::Title;

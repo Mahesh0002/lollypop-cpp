@@ -17,6 +17,13 @@
 
 namespace lollypop {
 
+// Single source of truth for the MPRIS track object path returned in
+// Metadata (mpris:trackid) and validated by SetPosition: uses entry_id
+// (/org/lollypop/entry/<entry_id>) when non-empty, otherwise the sanitized
+// track-id fallback (/org/lollypop/track/<id>). (MPR-2)
+std::string mpris_track_object_path(const Track& track,
+                                    const std::string& entry_id = {});
+
 class MprisServer {
 public:
     using PlaybackStateChangedCallback = std::function<void(bool playing)>;

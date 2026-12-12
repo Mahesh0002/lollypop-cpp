@@ -25,8 +25,9 @@ class ArtworkView;
 class EqualizerIndicator;
 
 // Direct children tagged with one of these roles are laid out by
-// create_track_columns_layout(). Year, Genre, Date Added, Duration and
-// Favourite have fixed widths; Title/Artist/Album split what remains.
+// create_track_columns_layout(). Year, Genre, Date Added, Duration, Play Count
+// and Favourite have widths fixed by TrackListMetrics; Title/Artist/Album split
+// what remains.
 enum class TrackColumnRole : int {
     Fixed = 0,
     Title = 1,
@@ -37,6 +38,7 @@ enum class TrackColumnRole : int {
     Duration = 6,
     Favourite = 7,
     DateAdded = 8,
+    PlayCount = 9,
 };
 
 struct TrackRowOptions {
@@ -46,6 +48,8 @@ struct TrackRowOptions {
     bool show_year = false;
     bool show_genre = false;
     bool show_date_added = false;
+    bool show_play_count = false;
+    bool show_favourite = true;
     bool enable_queue_actions = false;  // For queue page: show context menu
     // Right-panel queue rows: artwork first, title over artist, both centered.
     bool stack_title_artist = false;
@@ -105,6 +109,7 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> genre_label_;
     std::unique_ptr<GtkWidget, WidgetDeleter> date_added_label_;
     std::unique_ptr<GtkWidget, WidgetDeleter> duration_label_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> play_count_label_;
     std::unique_ptr<GtkWidget, WidgetDeleter> like_button_;
 
     MainWindow* main_window_;

@@ -58,6 +58,7 @@ private:
     MainWindow* main_window_;
     ILibraryService* library_service_;
     std::vector<std::unique_ptr<TrackRow>> track_rows_;
+    std::vector<std::string> result_track_ids_;
     std::string current_query_;
     uint64_t current_generation_ = 0;
     size_t loaded_count_ = 0;
@@ -78,7 +79,7 @@ private:
     void show_empty_state(const std::string& message);
     void load_more();
 
-    void on_track_played(const Track& track);
+    void on_track_played(const Track& track, size_t index);
     void on_track_liked(const Track& track, bool liked);
 };
 

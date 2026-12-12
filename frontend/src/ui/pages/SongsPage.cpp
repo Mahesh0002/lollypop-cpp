@@ -129,6 +129,79 @@ void SongsPage::create_header(GtkWidget* main_box) {
         }
     }
 
+    add_column_menu_button(filter_box_.get());
+
+    rebuild_header_columns();
+}
+
+void SongsPage::add_column_menu_button(GtkWidget* box) {
+    GtkWidget* spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_hexpand(spacer, TRUE);
+    gtk_widget_set_visible(spacer, TRUE);
+    gtk_box_append(GTK_BOX(box), spacer);
+
+    GtkWidget* menu_button = gtk_menu_button_new();
+    gtk_widget_add_css_class(menu_button, "songs-column-menu");
+    gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu_button),
+                                  "view-list-symbolic");
+    gtk_widget_set_tooltip_text(menu_button, "Choose columns");
+
+    GtkWidget* popover = gtk_popover_new();
+    GtkWidget* content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_set_margin_top(content, 12);
+    gtk_widget_set_margin_bottom(content, 12);
+    gtk_widget_set_margin_start(content, 12);
+    gtk_widget_set_margin_end(content, 12);
+
+    GtkWidget* heading = gtk_label_new("Columns");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0);
+    gtk_widget_add_css_class(heading, "songs-column-menu-title");
+    gtk_box_append(GTK_BOX(content), heading);
+
+    const struct {
+        const char* label;
+        ColumnToggle toggle;
+        bool active;
+    } items[] = {
+        {"Artist", ColumnToggle::Artist, visible_columns_.artist},
+        {"Album", ColumnToggle::Album, visible_columns_.album},
+        {"Year", ColumnToggle::Year, visible_columns_.year},
+        {"Genre", ColumnToggle::Genre, visible_columns_.genre},
+        {"Date Added", ColumnToggle::DateAdded, visible_columns_.date_added},
+        {"Duration", ColumnToggle::Duration, visible_columns_.duration},
+        {"Plays", ColumnToggle::PlayCount, visible_columns_.play_count},
+        {"Favourite", ColumnToggle::Favourite, visible_columns_.favourite},
+    };
+
+    for (const auto& item : items) {
+        GtkWidget* check = gtk_check_button_new_with_label(item.label);
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(check), item.active);
+        g_object_set_data(G_OBJECT(check), "column-toggle",
+                          GINT_TO_POINTER(static_cast<int>(item.toggle)));
+        g_signal_connect(check, "toggled", G_CALLBACK(on_column_toggled), this);
+        gtk_box_append(GTK_BOX(content), check);
+    }
+
+    gtk_popover_set_child(GTK_POPOVER(popover), content);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu_button), popover);
+    gtk_widget_set_visible(menu_button, TRUE);
+    gtk_box_append(GTK_BOX(box), menu_button);
+}
+
+void SongsPage::rebuild_header_columns() {
+    if (!header_box_) return;
+
+    if (columns_box_) {
+        if (GtkWidget* parent = gtk_widget_get_parent(columns_box_.get())) {
+            if (GTK_IS_BOX(parent)) {
+                gtk_box_remove(GTK_BOX(parent), columns_box_.get());
+            } else {
+                gtk_widget_unparent(columns_box_.get());
+            }
+        }
+        columns_box_.reset();
+    }
+
     GtkWidget* columns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,
                                      track_list_metrics::kColumnGap);
     gtk_widget_set_layout_manager(columns, create_track_columns_layout());
@@ -138,27 +211,37 @@ void SongsPage::create_header(GtkWidget* main_box) {
     gtk_widget_set_valign(columns, GTK_ALIGN_START);
     gtk_widget_set_visible(columns, TRUE);
 
+    // Artwork slot. It has no label or sort action, but must occupy the same
+    // fixed width as the row artwork so every later column starts in step.
+    GtkWidget* artwork_col = gtk_label_new("");
+    gtk_widget_add_css_class(artwork_col, "songs-column-header");
+    gtk_widget_set_size_request(artwork_col, track_list_metrics::kArtworkSize, -1);
+    set_track_column_role(artwork_col, TrackColumnRole::Fixed);
+    gtk_widget_set_visible(artwork_col, TRUE);
+    gtk_box_append(GTK_BOX(columns), artwork_col);
+
     const struct {
         const char* title;
         const char* field;
         TrackColumnRole role;
+        int width;
+        bool visible;
         bool use_star_icon;
     } columns_info[] = {
-        {"",         "number",   TrackColumnRole::Fixed,     false},
-        {"Title",    "title",    TrackColumnRole::Title,     false},
-        {"Artist",   "artist",   TrackColumnRole::Artist,    false},
-        {"Album",    "album",    TrackColumnRole::Album,     false},
-        {"Year",       "year",        TrackColumnRole::Year,       false},
-        {"Genre",      "genre",       TrackColumnRole::Genre,      false},
-        {"Date Added", "date_added",  TrackColumnRole::DateAdded,  false},
-        {"Duration",   "duration",    TrackColumnRole::Duration,   false},
-        {"",           "liked",       TrackColumnRole::Favourite,  true},
+        {"Title",      "title",      TrackColumnRole::Title,     0, true, false},
+        {"Artist",     "artist",     TrackColumnRole::Artist,    0, visible_columns_.artist, false},
+        {"Album",      "album",      TrackColumnRole::Album,     0, visible_columns_.album, false},
+        {"Year",       "year",       TrackColumnRole::Year,      track_list_metrics::kYearWidth, visible_columns_.year, false},
+        {"Genre",      "genre",      TrackColumnRole::Genre,     track_list_metrics::kGenreWidth, visible_columns_.genre, false},
+        {"Date Added", "date_added", TrackColumnRole::DateAdded, track_list_metrics::kDateAddedWidth, visible_columns_.date_added, false},
+        {"Duration",   "duration",   TrackColumnRole::Duration,  track_list_metrics::kDurationWidth, visible_columns_.duration, false},
+        {"Plays",      "play_count", TrackColumnRole::PlayCount, track_list_metrics::kPlayCountWidth, visible_columns_.play_count, false},
+        {"",           "liked",      TrackColumnRole::Favourite, track_list_metrics::kLikeColumnWidth, visible_columns_.favourite, true},
     };
-    constexpr size_t column_count =
-        sizeof(columns_info) / sizeof(columns_info[0]);
 
-    for (size_t i = 0; i < column_count; ++i) {
-        const auto& info = columns_info[i];
+    for (const auto& info : columns_info) {
+        if (!info.visible) continue;
+
         GtkWidget* col_widget = nullptr;
         if (info.use_star_icon) {
             col_widget = gtk_image_new_from_icon_name("starred-symbolic");
@@ -166,74 +249,128 @@ void SongsPage::create_header(GtkWidget* main_box) {
                                      track_list_metrics::kLikeIconSize);
         } else {
             col_widget = gtk_label_new(info.title);
-            gtk_label_set_xalign(GTK_LABEL(col_widget), 0.0);
+            gtk_label_set_xalign(GTK_LABEL(col_widget),
+                                 info.role == TrackColumnRole::Duration ||
+                                 info.role == TrackColumnRole::PlayCount ? 1.0 : 0.0);
+            gtk_label_set_ellipsize(GTK_LABEL(col_widget),
+                                    PANGO_ELLIPSIZE_END);
         }
         gtk_widget_add_css_class(col_widget, "songs-column-header");
-        switch (info.role) {
-            case TrackColumnRole::Fixed:
-                gtk_widget_set_size_request(
-                    col_widget, track_list_metrics::kArtworkSize, -1);
-                break;
-            case TrackColumnRole::Year:
-                gtk_widget_set_size_request(
-                    col_widget, track_list_metrics::kYearWidth, -1);
-                break;
-            case TrackColumnRole::Genre:
-                gtk_widget_set_size_request(
-                    col_widget, track_list_metrics::kGenreWidth, -1);
-                break;
-            case TrackColumnRole::DateAdded:
-                gtk_widget_set_size_request(
-                    col_widget, track_list_metrics::kDateAddedWidth, -1);
-                break;
-            case TrackColumnRole::Duration:
-                gtk_widget_set_size_request(
-                    col_widget, track_list_metrics::kDurationWidth, -1);
-                break;
-            default:
-                break;
+        gtk_widget_set_can_target(col_widget, TRUE);
+        if (info.width > 0) {
+            gtk_widget_set_size_request(col_widget, info.width, -1);
         }
 
-        if (i > 0) {
-            GtkWidget* sort_btn = gtk_button_new();
-            gtk_button_set_has_frame(GTK_BUTTON(sort_btn), FALSE);
-            gtk_widget_set_hexpand(sort_btn, FALSE);
-            gtk_widget_set_halign(sort_btn, GTK_ALIGN_FILL);
-            gtk_widget_set_valign(sort_btn, GTK_ALIGN_CENTER);
-            gtk_button_set_child(GTK_BUTTON(sort_btn), col_widget);
-            if (info.use_star_icon) {
-                gtk_widget_set_size_request(
-                    sort_btn, track_list_metrics::kLikeColumnWidth, -1);
-                gtk_widget_set_tooltip_text(sort_btn, "Favourite");
-            }
-            set_track_column_role(sort_btn, info.role);
-            g_object_set_data_full(G_OBJECT(sort_btn), "sort-field",
-                                   g_strdup(info.field), g_free);
-            g_signal_connect(sort_btn, "clicked",
-                             G_CALLBACK(on_sort_header_clicked), this);
-            gtk_box_append(GTK_BOX(columns), sort_btn);
-        } else {
-            set_track_column_role(col_widget, info.role);
-            gtk_box_append(GTK_BOX(columns), col_widget);
-        }
+        // The header cell is a label/image exactly like the row cell, so the
+        // custom column layout gives both the same allocation. A GtkButton
+        // wrapper would add its own minimum width and knock the columns out
+        // of step with the rows.
+        gtk_widget_set_tooltip_text(col_widget,
+                                    info.use_star_icon ? "Favourite" :
+                                    info.title);
+        gtk_widget_set_cursor_from_name(col_widget, "pointer");
+        gtk_widget_set_focusable(col_widget, TRUE);
+        g_object_set_data_full(G_OBJECT(col_widget), "sort-field",
+                               g_strdup(info.field), g_free);
+        auto* sort_gesture = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(sort_gesture),
+                                      GDK_BUTTON_PRIMARY);
+        g_signal_connect(sort_gesture, "released",
+                         G_CALLBACK(on_sort_column_clicked), this);
+        gtk_widget_add_controller(col_widget,
+                                  GTK_EVENT_CONTROLLER(sort_gesture));
+        auto* sort_keys = gtk_event_controller_key_new();
+        g_signal_connect(sort_keys, "key-pressed",
+                         G_CALLBACK(on_sort_column_key), this);
+        gtk_widget_add_controller(col_widget,
+                                  GTK_EVENT_CONTROLLER(sort_keys));
+        set_track_column_role(col_widget, info.role);
+        gtk_widget_set_visible(col_widget, TRUE);
+        gtk_box_append(GTK_BOX(columns), col_widget);
     }
 
+    columns_box_.reset(columns);
+    g_object_ref_sink(columns_box_.get());
     safe_box_append(GTK_BOX(header_box_.get()), columns);
 }
 
-void SongsPage::on_sort_header_clicked(GtkButton* button, gpointer user_data) {
-    auto* self = static_cast<SongsPage*>(user_data);
-    const char* field = static_cast<const char*>(
-        g_object_get_data(G_OBJECT(button), "sort-field"));
-    if (!self || !field) return;
-
-    if (self->sort_column_ == field) {
-        self->sort_ascending_ = !self->sort_ascending_;
+void SongsPage::sort_by_field(const char* field) {
+    if (!field) return;
+    if (sort_column_ == field) {
+        sort_ascending_ = !sort_ascending_;
     } else {
-        self->sort_column_ = field;
-        self->sort_ascending_ = true;
+        sort_column_ = field;
+        sort_ascending_ = true;
     }
+    reload();
+}
+
+void SongsPage::on_sort_column_clicked(GtkGestureClick* gesture, int /*n_press*/,
+                                       double /*x*/, double /*y*/,
+                                       gpointer user_data) {
+    auto* self = static_cast<SongsPage*>(user_data);
+    GtkWidget* column = gtk_event_controller_get_widget(
+        GTK_EVENT_CONTROLLER(gesture));
+    if (!self || !column) return;
+    const char* field = static_cast<const char*>(
+        g_object_get_data(G_OBJECT(column), "sort-field"));
+    self->sort_by_field(field);
+}
+
+gboolean SongsPage::on_sort_column_key(GtkEventControllerKey* controller,
+                                       guint keyval, guint /*keycode*/,
+                                       GdkModifierType /*state*/,
+                                       gpointer user_data) {
+    auto* self = static_cast<SongsPage*>(user_data);
+    GtkWidget* column = gtk_event_controller_get_widget(
+        GTK_EVENT_CONTROLLER(controller));
+    if (!self || !column) return GDK_EVENT_PROPAGATE;
+    if (keyval != GDK_KEY_Return && keyval != GDK_KEY_KP_Enter &&
+        keyval != GDK_KEY_space) {
+        return GDK_EVENT_PROPAGATE;
+    }
+    const char* field = static_cast<const char*>(
+        g_object_get_data(G_OBJECT(column), "sort-field"));
+    self->sort_by_field(field);
+    return GDK_EVENT_STOP;
+}
+
+void SongsPage::on_column_toggled(GtkCheckButton* check, gpointer user_data) {
+    auto* self = static_cast<SongsPage*>(user_data);
+    if (!self || !check) return;
+
+    const auto toggle = static_cast<ColumnToggle>(GPOINTER_TO_INT(
+        g_object_get_data(G_OBJECT(check), "column-toggle")));
+    const bool active = gtk_check_button_get_active(check);
+
+    bool* target = nullptr;
+    switch (toggle) {
+        case ColumnToggle::Artist:    target = &self->visible_columns_.artist; break;
+        case ColumnToggle::Album:     target = &self->visible_columns_.album; break;
+        case ColumnToggle::Year:      target = &self->visible_columns_.year; break;
+        case ColumnToggle::Genre:     target = &self->visible_columns_.genre; break;
+        case ColumnToggle::DateAdded: target = &self->visible_columns_.date_added; break;
+        case ColumnToggle::Duration:  target = &self->visible_columns_.duration; break;
+        case ColumnToggle::PlayCount: target = &self->visible_columns_.play_count; break;
+        case ColumnToggle::Favourite: target = &self->visible_columns_.favourite; break;
+    }
+    if (!target || *target == active) return;
+
+    *target = active;
+    self->rebuild_header_columns();
     self->reload();
+}
+
+TrackRowOptions SongsPage::row_options() const {
+    TrackRowOptions options;
+    options.show_album = visible_columns_.album;
+    options.show_year = visible_columns_.year;
+    options.show_genre = visible_columns_.genre;
+    options.show_date_added = visible_columns_.date_added;
+    options.show_duration = visible_columns_.duration;
+    options.show_play_count = visible_columns_.play_count;
+    options.show_favourite = visible_columns_.favourite;
+    return options;
 }
 
 void SongsPage::reload() {
@@ -300,10 +437,7 @@ void SongsPage::load_page(size_t start) {
 }
 
 void SongsPage::append_tracks(std::vector<Track>&& tracks) {
-    TrackRowOptions options;
-    options.show_year = true;
-    options.show_genre = true;
-    options.show_date_added = true;
+    TrackRowOptions options = row_options();
 
     for (size_t i = 0; i < tracks.size(); ++i) {
         auto row = std::make_unique<TrackRow>(main_window_, tracks[i],
@@ -362,25 +496,34 @@ void SongsPage::on_genre_changed(GtkDropDown* dropdown, gpointer user_data) {
 void SongsPage::set_genre_filter(const std::string& genre) {
     // Keep the visible dropdown in sync when navigation sets the filter
     // programmatically (e.g. from the Genres page).
-    if (genre_dropdown_ && genre_handler_id_) {
+    if (genre_dropdown_) {
         GtkStringList* model = GTK_STRING_LIST(
             gtk_drop_down_get_model(GTK_DROP_DOWN(genre_dropdown_)));
-        const char* target = genre.empty() ? "All Genres" : genre.c_str();
-        guint count = g_list_model_get_n_items(G_LIST_MODEL(model));
-        guint selected = 0;
-        for (guint i = 0; i < count; ++i) {
-            const char* item = gtk_string_list_get_string(model, i);
-            if (item && genre == item) {
-                selected = i;
-                break;
+        if (model) {
+            const std::string target = genre.empty() ? "All Genres" : genre;
+            guint count = g_list_model_get_n_items(G_LIST_MODEL(model));
+            guint selected = GTK_INVALID_LIST_POSITION;
+            for (guint i = 0; i < count; ++i) {
+                const char* item = gtk_string_list_get_string(model, i);
+                if (item && target == item) {
+                    selected = i;
+                    break;
+                }
+            }
+            if (selected == GTK_INVALID_LIST_POSITION && !genre.empty()) {
+                // Filter genre is absent from the snapshot taken at build
+                // time: add it instead of silently showing "All Genres"
+                // while another filter is active (FE-8).
+                gtk_string_list_append(model, genre.c_str());
+                selected = count;
+            }
+            if (selected != GTK_INVALID_LIST_POSITION &&
+                gtk_drop_down_get_selected(GTK_DROP_DOWN(genre_dropdown_)) != selected) {
+                updating_genre_dropdown_ = true;
+                gtk_drop_down_set_selected(GTK_DROP_DOWN(genre_dropdown_), selected);
+                updating_genre_dropdown_ = false;
             }
         }
-        if (gtk_drop_down_get_selected(GTK_DROP_DOWN(genre_dropdown_)) != selected) {
-            updating_genre_dropdown_ = true;
-            gtk_drop_down_set_selected(GTK_DROP_DOWN(genre_dropdown_), selected);
-            updating_genre_dropdown_ = false;
-        }
-        (void)target;
     }
     if (genre_filter_ == genre) return;
     genre_filter_ = genre;

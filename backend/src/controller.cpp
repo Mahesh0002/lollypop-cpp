@@ -48,6 +48,41 @@ std::string metadata_cache_path() {
     return base + "/metadata_cache.json";
 }
 
+// CTL-2: fingerprint covers mutable per-track/album/artist state, not just
+// row counts/roots, so edits (liked, play_count, last_played, artwork,
+// favourites) invalidate a stale on-disk snapshot instead of restoring it.
+json metadata_fingerprint(StorageManager* storage) {
+    int64_t play_count = 0, liked = 0, max_last_played = 0, max_date_added = 0;
+    int64_t track_artwork = 0, album_artwork = 0, artist_artwork = 0;
+    int64_t album_favourites = 0;
+    for (const auto& t : storage->get_all_tracks()) {
+        play_count += t.play_count;
+        liked += t.liked ? 1 : 0;
+        max_last_played = std::max(max_last_played, t.last_played);
+        max_date_added = std::max(max_date_added, t.date_added);
+        track_artwork += t.artwork_path.empty() ? 0 : 1;
+    }
+    for (const auto& a : storage->get_all_albums()) {
+        album_artwork += a.artwork_path.empty() ? 0 : 1;
+        album_favourites += a.favorite ? 1 : 0;
+    }
+    for (const auto& a : storage->get_all_artists()) {
+        artist_artwork += a.artwork_path.empty() ? 0 : 1;
+    }
+    return {{"tracks", storage->get_track_count()},
+            {"albums", storage->get_album_count()},
+            {"artists", storage->get_artist_count()},
+            {"roots", storage->get_library_roots()},
+            {"play_count", play_count},
+            {"liked", liked},
+            {"max_last_played", max_last_played},
+            {"max_date_added", max_date_added},
+            {"track_artwork", track_artwork},
+            {"album_artwork", album_artwork},
+            {"artist_artwork", artist_artwork},
+            {"album_favourites", album_favourites}};
+}
+
 std::string artwork_data_dir() {
     const char* home = g_get_home_dir();
     const std::string base = home ? std::string(home) +
@@ -566,6 +601,12 @@ void BackendController::initialize_deferred_services() {
 }
 
 void BackendController::restore_saved_queue() {
+    // CTL-5: never clobber a queue/playback the user already started while
+    // deferred initialization was pending.
+    if (user_started_playback_ || !queue_manager_->queue().empty() ||
+        playing_ || !current_track_.id.empty()) {
+        return;
+    }
     std::vector<std::string> valid_ids;
     size_t restored_index = 0;
 
@@ -626,6 +667,11 @@ void BackendController::shutdown() {
         std::lock_guard<std::mutex> lock(workers_mutex_);
         if (workers_alive_) workers_alive_->store(false);
     }
+    // CTL-1: wake lyrics-fetch waits promptly instead of letting them sit
+    // out the full 30 s timeout; CTL-3: drop tracked idle sources that
+    // capture `this` before any further teardown.
+    notify_lyrics_waits();
+    remove_tracked_idle_sources();
 
     // Cancel pending audio recovery retry.
     if (audio_error_retry_timer_id_ != 0) {
@@ -1047,22 +1093,10 @@ bool BackendController::start_scan_library(const std::string& path) {
             pending_scan_result_->success = success;
             pending_scan_result_->cancelled = cancelled;
         }
-        if (success && storage_) {
-            {
-                std::lock_guard<std::mutex> lock(storage_mutex_);
-                storage_->rebuild_smart_playlists();
-            }
-            // Restore artwork/tags/lyrics from the Music folder before the
-            // read models and snapshot are rebuilt. This is local-only.
-            apply_local_metadata_pipeline();
-            // Refresh the read models and metadata snapshot off the UI thread.
-            preload_common_queries();
-            save_metadata_cache();
-            // New artists may have arrived with no artwork path; backfill from
-            // local folder/album art without making the scan wait on network.
-            fetch_missing_artist_artwork();
-            timing::mark("postscan_scheduled");
-        }
+        // SCN-2: this runs on the LibraryManager worker thread. Only record
+        // the result and marshal to the GTK main context via the dispatcher;
+        // post-scan work runs from dispatch_scan_updates() (main thread),
+        // which spawns it onto a background worker.
         if (scan_dispatcher_) scan_dispatcher_->emit();
     });
 
@@ -1092,10 +1126,30 @@ void BackendController::dispatch_scan_updates() {
         std::lock_guard<std::mutex> lock(scan_mutex_);
         progress = scan_progress_;
         result.swap(pending_scan_result_);
-        path.swap(pending_scan_path_);
+        // SCN-1: consume pending_scan_path_ only together with a finished
+        // result; swapping it on every progress tick lost the path before
+        // the scan completed, so the root was never registered/watched.
+        if (result) path.swap(pending_scan_path_);
     }
     if (scan_progress_cb_) scan_progress_cb_(progress);
     if (result) {
+        if (result->success) {
+            // SCN-2: heavy post-scan work off both the scan worker and the
+            // GTK thread, spawned from this main-context dispatch.
+            spawn_background_worker([this](const WorkerAliveToken& alive) {
+                if (!alive->load() || !storage_) return;
+                {
+                    std::lock_guard<std::mutex> lock(storage_mutex_);
+                    storage_->rebuild_smart_playlists();
+                }
+                apply_local_metadata_pipeline();
+                preload_common_queries();
+                save_metadata_cache();
+                fetch_missing_artist_artwork();
+                timing::mark("postscan_scheduled");
+                if (alive->load()) emit_library_changed();
+            });
+        }
         if (result->success && !path.empty()) {
             {
                 std::lock_guard<std::mutex> lock(storage_mutex_);
@@ -1200,6 +1254,79 @@ void BackendController::dispatch_lyrics_result() {
     }
 }
 
+void BackendController::track_idle_source(guint id) {
+    if (id == 0) return;
+    std::lock_guard<std::mutex> lock(idle_sources_mutex_);
+    idle_source_ids_.push_back(id);
+}
+
+void BackendController::untrack_idle_source(guint id) {
+    std::lock_guard<std::mutex> lock(idle_sources_mutex_);
+    auto it = std::find(idle_source_ids_.begin(), idle_source_ids_.end(), id);
+    if (it != idle_source_ids_.end()) idle_source_ids_.erase(it);
+}
+
+void BackendController::remove_tracked_idle_sources() {
+    std::vector<guint> ids;
+    {
+        std::lock_guard<std::mutex> lock(idle_sources_mutex_);
+        ids.swap(idle_source_ids_);
+    }
+    for (guint id : ids) g_source_remove(id);
+}
+
+void BackendController::schedule_idle_library_changed() {
+    struct Payload {
+        BackendController* self;
+        WorkerAliveToken alive;
+        guint id = 0;
+    };
+    auto* payload = new Payload{this, workers_alive_, 0};
+    payload->id = g_idle_add_full(
+        G_PRIORITY_DEFAULT_IDLE,
+        [](gpointer data) -> gboolean {
+            auto* p = static_cast<Payload*>(data);
+            if (p->alive && p->alive->load() && p->self) {
+                try { p->self->emit_library_changed(); } catch (...) {}
+            }
+            return G_SOURCE_REMOVE;
+        },
+        payload,
+        [](gpointer data) {
+            auto* p = static_cast<Payload*>(data);
+            if (p->self) p->self->untrack_idle_source(p->id);
+            delete p;
+        });
+    // Called on the main thread (UI handlers), so this idle cannot have
+    // fired (and been untracked) before the id is recorded.
+    track_idle_source(payload->id);
+}
+
+uint64_t BackendController::register_lyrics_wait(std::function<void()> notify) {
+    const uint64_t id = ++next_lyrics_wait_id_;
+    std::lock_guard<std::mutex> lock(lyrics_waits_mutex_);
+    lyrics_wait_notifiers_.emplace_back(id, std::move(notify));
+    return id;
+}
+
+void BackendController::unregister_lyrics_wait(uint64_t id) {
+    std::lock_guard<std::mutex> lock(lyrics_waits_mutex_);
+    auto it = std::remove_if(lyrics_wait_notifiers_.begin(),
+                             lyrics_wait_notifiers_.end(),
+                             [id](const auto& entry) { return entry.first == id; });
+    lyrics_wait_notifiers_.erase(it, lyrics_wait_notifiers_.end());
+}
+
+void BackendController::notify_lyrics_waits() {
+    std::vector<std::function<void()>> notifiers;
+    {
+        std::lock_guard<std::mutex> lock(lyrics_waits_mutex_);
+        notifiers.reserve(lyrics_wait_notifiers_.size());
+        for (auto& entry : lyrics_wait_notifiers_) notifiers.push_back(entry.second);
+    }
+    for (auto& notify : notifiers) notify();
+}
+
 void BackendController::spawn_background_worker(
     std::function<void(const WorkerAliveToken&)> work) {
     const auto alive = workers_alive_;
@@ -1279,6 +1406,7 @@ void BackendController::process_file_event(const FileEvent& event) {
                 std::lock_guard<std::mutex> lock(storage_mutex_);
                 if (event.is_dir) storage_->delete_tracks_under_path(event.path);
                 else storage_->delete_track_by_path(event.path);
+                storage_->prune_orphaned_entities();
             }
             if (current_is_under(event.path)) {
                 stop();
@@ -1292,6 +1420,7 @@ void BackendController::process_file_event(const FileEvent& event) {
                 std::lock_guard<std::mutex> lock(storage_mutex_);
                 if (event.is_dir) storage_->delete_tracks_under_path(event.path);
                 else storage_->delete_track_by_path(event.path);
+                storage_->prune_orphaned_entities();
             }
             if (current_is_under(event.path)) {
                 stop();
@@ -1321,6 +1450,7 @@ void BackendController::process_file_event(const FileEvent& event) {
 std::vector<Track> BackendController::get_all_tracks() {
     std::lock_guard<std::mutex> lock(read_caches_mutex_);
     if (!tracks_cache_valid_) {
+        if (!storage_) return {};
         tracks_cache_ = storage_->get_all_tracks();
         tracks_cache_valid_ = true;
     }
@@ -1328,28 +1458,34 @@ std::vector<Track> BackendController::get_all_tracks() {
 }
 
 std::vector<Track> BackendController::get_recently_added(int limit) {
+    if (!storage_) return {};
     return storage_->get_recently_added(limit);
 }
 
 std::vector<Track> BackendController::get_recently_played(int limit) {
+    if (!storage_) return {};
     return storage_->get_recently_played(limit);
 }
 
 std::vector<Track> BackendController::get_liked_tracks() {
+    if (!storage_) return {};
     return storage_->get_liked_tracks();
 }
 
 std::vector<Track> BackendController::search_tracks(const std::string& query) {
+    if (!storage_) return {};
     return storage_->search_tracks(query);
 }
 
 Track BackendController::get_track(const std::string& track_id) {
+    if (!storage_) return {};
     return storage_->get_track(track_id);
 }
 
 std::vector<Album> BackendController::get_all_albums() {
     std::lock_guard<std::mutex> lock(read_caches_mutex_);
     if (!albums_cache_valid_) {
+        if (!storage_) return {};
         albums_cache_ = storage_->get_all_albums();
         albums_cache_valid_ = true;
     }
@@ -1357,16 +1493,19 @@ std::vector<Album> BackendController::get_all_albums() {
 }
 
 std::vector<Album> BackendController::get_albums_by_artist(const std::string& artist_id) {
+    if (!storage_) return {};
     return storage_->get_albums_by_artist(artist_id);
 }
 
 Album BackendController::get_album(const std::string& album_id) {
+    if (!storage_) return {};
     return storage_->get_album(album_id);
 }
 
 std::vector<Artist> BackendController::get_all_artists() {
     std::lock_guard<std::mutex> lock(read_caches_mutex_);
     if (!artists_cache_valid_) {
+        if (!storage_) return {};
         artists_cache_ = storage_->get_all_artists();
         artists_cache_valid_ = true;
     }
@@ -1374,11 +1513,13 @@ std::vector<Artist> BackendController::get_all_artists() {
 }
 
 Artist BackendController::get_artist(const std::string& artist_id) {
+    if (!storage_) return {};
     return storage_->get_artist(artist_id);
 }
 
 std::vector<Track> BackendController::get_tracks_by_artist(
     const std::string& artist_name) {
+    if (!storage_) return {};
     return storage_->get_tracks_by_artist(artist_name);
 }
 
@@ -1490,23 +1631,29 @@ void BackendController::add_track_to_playlist(const std::string& playlist_id, co
 }
 
 void BackendController::remove_track_from_playlist(const std::string& playlist_id, const std::string& track_id) {
+    std::lock_guard<std::mutex> lock(storage_mutex_);
     storage_->remove_track_from_playlist(playlist_id, track_id);
     invalidate_read_caches();
 }
 
 std::vector<Track> BackendController::get_smart_playlist_tracks(
     const std::string& playlist_id) {
+    std::lock_guard<std::mutex> lock(storage_mutex_);
     return storage_->get_smart_playlist_tracks(playlist_id);
 }
 
 std::vector<Track> BackendController::get_playlist_tracks(
     const std::string& playlist_id) {
+    std::lock_guard<std::mutex> lock(storage_mutex_);
     return storage_->get_smart_playlist_tracks(playlist_id);
 }
 
 void BackendController::create_smart_playlist(const std::string& name,
                                                const std::string& criteria) {
-    if (!storage_->create_smart_playlist(name, criteria)) return;
+    {
+        std::lock_guard<std::mutex> lock(storage_mutex_);
+        if (!storage_->create_smart_playlist(name, criteria)) return;
+    }
     {
         std::lock_guard<std::mutex> lock(storage_mutex_);
         storage_->rebuild_smart_playlists();
@@ -1526,12 +1673,14 @@ void BackendController::update_smart_playlist(const std::string& id,
 }
 
 std::optional<Lyrics> BackendController::get_lyrics(const std::string& track_id) {
+    if (!storage_) return std::nullopt;
     return storage_->get_lyrics(track_id);
 }
 
 bool BackendController::set_lyrics(const std::string& track_id,
                                    const std::string& text, bool synced,
                                    const std::string& source) {
+    if (!storage_) return false;
     bool result = storage_->set_lyrics(track_id, text, synced, source);
     if (result) emit_library_changed();
     return result;
@@ -1576,7 +1725,9 @@ void BackendController::request_lyrics(
                 const std::string& fetched_id, const Lyrics& lyrics) mutable {
                 if (alive && alive->load() && storage_) {
                     std::lock_guard<std::mutex> lock(storage_mutex_);
-                    if (alive->load() && storage_) {
+                    // Never persist a failed/empty fetch (""" would become
+                    // a permanent hit). Explicit clears go via set_lyrics().
+                    if (alive->load() && storage_ && !lyrics.text.empty()) {
                         storage_->set_lyrics(fetched_id, lyrics.text,
                                              lyrics.synced, lyrics.source);
                     }
@@ -2004,7 +2155,7 @@ void BackendController::apply_local_metadata_pipeline() {
 void BackendController::refresh_album_artwork_from_itunes(bool force) {
     if (!storage_) return;
 
-    constexpr const char* kPrefKey = "metadata.itunes_album_artwork_v2_1200";
+    constexpr const char* kPrefKey = "metadata.itunes_album_artwork_v3_max";
     if (!force) {
         const auto refresh_done = storage_->get_preference(kPrefKey);
         if (refresh_done && *refresh_done == "1") return;
@@ -2036,7 +2187,7 @@ void BackendController::refresh_album_artwork_from_itunes(bool force) {
 
                 // Include the requested size in the cache key so the one-time
                 // refresh replaces 600px files cached by older builds.
-                std::string key = "itunes_album_1200_" + album.id;
+                std::string key = "itunes_album_max_" + album.id;
                 std::replace(key.begin(), key.end(), '/', '_');
                 std::replace(key.begin(), key.end(), ':', '_');
 
@@ -2116,6 +2267,8 @@ void BackendController::fetch_missing_lyrics(
                 // Shared wait state outlives this worker if shutdown cancels it
                 // before the lyrics manager invokes the callback.
                 auto wait = std::make_shared<LyricsFetchWait>();
+                const uint64_t lyrics_wait_id = register_lyrics_wait(
+                    [wait] { wait->cv.notify_all(); });
                 lyrics_manager_->request_lyrics(
                     track.id, track.artist, track.title, track.file_path,
                     track.embedded_lyrics,
@@ -2134,6 +2287,7 @@ void BackendController::fetch_missing_lyrics(
                     wait->cv.wait_for(lock, std::chrono::seconds(30), [&] {
                         return !alive->load() || wait->done;
                     });
+                    unregister_lyrics_wait(lyrics_wait_id);
                     if (!alive->load()) return;
                     success = wait->success;
                 }
@@ -2173,6 +2327,8 @@ void BackendController::fetch_all_lyrics(
                 if (!alive->load()) return;
 
                 auto wait = std::make_shared<LyricsFetchWait>();
+                const uint64_t lyrics_wait_id = register_lyrics_wait(
+                    [wait] { wait->cv.notify_all(); });
                 lyrics_manager_->request_lyrics(
                     track.id, track.artist, track.title, track.file_path,
                     track.embedded_lyrics,
@@ -2191,6 +2347,7 @@ void BackendController::fetch_all_lyrics(
                     wait->cv.wait_for(lock, std::chrono::seconds(30), [&] {
                         return !alive->load() || wait->done;
                     });
+                    unregister_lyrics_wait(lyrics_wait_id);
                     if (!alive->load()) return;
                     success = wait->success;
                 }
@@ -2205,6 +2362,7 @@ void BackendController::fetch_all_lyrics(
 }
 
 std::vector<Album> BackendController::get_favourite_albums() {
+    if (!storage_) return {};
     auto all = storage_->get_all_albums();
     std::vector<Album> favourites;
     for (const auto& album : all) {
@@ -2254,6 +2412,7 @@ void BackendController::play_tracks(const std::vector<std::string>& track_ids, s
     std::cerr << "BackendController: play_tracks(" << track_ids.size() << " tracks, start=" << start_index << ")" << std::endl;
     if (track_ids.empty()) return;
 
+    user_started_playback_ = true;
     queue_manager_->set_queue(track_ids, start_index);
     persist_queue();
     // set_queue() clamps start_index into range; use the clamped cursor so
@@ -2602,6 +2761,7 @@ bool BackendController::enqueue_track(const std::string& track_id, bool next) {
     }
     if (track.id.empty()) return false;
     if (!queue_manager_->enqueue(track_id, next)) return false;
+    user_started_playback_ = true;
     persist_queue();
     emit_queue_changed();
 
@@ -2618,6 +2778,7 @@ bool BackendController::insert_into_queue(const std::string& track_id,
     }
     if (track.id.empty()) return false;
     if (!queue_manager_->insert(track_id, index)) return false;
+    user_started_playback_ = true;
     persist_queue();
     emit_queue_changed();
     return true;
@@ -2771,10 +2932,7 @@ void BackendController::toggle_like(const std::string& track_id) {
 
     // Let the clicked row's handler finish before pages refresh and destroy
     // the widget that emitted the change, just as for album favourites.
-    g_idle_add([](gpointer data) -> gboolean {
-        static_cast<BackendController*>(data)->emit_library_changed();
-        return G_SOURCE_REMOVE;
-    }, this);
+    schedule_idle_library_changed();
 }
 
 void BackendController::toggle_favorite_album(const std::string& album_id) {
@@ -2787,10 +2945,7 @@ void BackendController::toggle_favorite_album(const std::string& album_id) {
 
     // Defer the notification so the tile's clicked handler can finish before
     // pages refresh and destroy/recreate the widget that emitted the change.
-    g_idle_add([](gpointer data) -> gboolean {
-        static_cast<BackendController*>(data)->emit_library_changed();
-        return G_SOURCE_REMOVE;
-    }, this);
+    schedule_idle_library_changed();
 }
 
 void BackendController::sync_mpris_capabilities() {
@@ -2963,12 +3118,7 @@ bool BackendController::load_metadata_cache() {
         return false;
     }
 
-    const json fingerprint = {
-        {"tracks", storage_->get_track_count()},
-        {"albums", storage_->get_album_count()},
-        {"artists", storage_->get_artist_count()},
-        {"roots", storage_->get_library_roots()},
-    };
+    const json fingerprint = metadata_fingerprint(storage_.get());
     if (!cache.contains("fingerprint") || cache.at("fingerprint") != fingerprint) {
         return false;
     }
@@ -3027,11 +3177,7 @@ void BackendController::save_metadata_cache() {
     const json cache = {
         {"version", 1},
         {"generated_at", static_cast<int64_t>(std::time(nullptr))},
-        {"fingerprint",
-         {{"tracks", storage_->get_track_count()},
-          {"albums", storage_->get_album_count()},
-          {"artists", storage_->get_artist_count()},
-          {"roots", storage_->get_library_roots()}}},
+        {"fingerprint", metadata_fingerprint(storage_.get())},
         {"tracks", std::move(serialized_tracks)},
         {"albums", std::move(serialized_albums)},
         {"artists", std::move(serialized_artists)},
@@ -3040,12 +3186,21 @@ void BackendController::save_metadata_cache() {
     const std::string path = metadata_cache_path();
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
-    std::ofstream out(path + ".tmp", std::ios::trunc);
+    // SCN-2: serialize writers and give each call its own temp file so
+    // concurrent savers (scan worker, background workers) cannot truncate
+    // or rename each other's half-written snapshot.
+    static std::mutex metadata_cache_write_mutex;
+    std::lock_guard<std::mutex> write_lock(metadata_cache_write_mutex);
+    const std::string tmp_path = path + ".tmp." +
+        std::to_string(std::hash<std::thread::id>{}(
+            std::this_thread::get_id()));
+    std::ofstream out(tmp_path, std::ios::trunc);
     if (!out) return;
     out << cache.dump();
     out.close();
-    if (!out) return;
-    std::filesystem::rename(path + ".tmp", path, ec);
+    if (!out) { std::filesystem::remove(tmp_path, ec); return; }
+    std::filesystem::rename(tmp_path, path, ec);
+    if (ec) std::filesystem::remove(tmp_path, ec);
 }
 
 void BackendController::preload_common_queries() {

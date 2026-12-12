@@ -147,6 +147,13 @@ private:
     ErrorCallback error_cb_;
 
     std::unique_ptr<PeriodicScanState> periodic_;
+
+    // CTL-4: short per-batch scan transactions (worker thread only), so a
+    // whole-scan transaction never holds the shared connection hostage
+    // (and never rolls back interleaved UI writes) for the full scan.
+    bool batch_transaction_open_ = false;
+    int batch_track_count_ = 0;
+    static constexpr int kBatchSize = 100;
 };
 
 }  // namespace lollypop

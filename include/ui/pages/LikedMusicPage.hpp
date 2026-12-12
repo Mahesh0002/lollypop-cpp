@@ -61,7 +61,7 @@ private:
     void create_menu(GtkWidget* button);
     void update_header(const std::vector<Track>& tracks);
     void populate(const std::vector<Track>& tracks);
-    void on_track_played(const Track& track);
+    void on_track_played(const Track& track, size_t index);
     void on_track_liked(const Track& track, bool liked);
     void on_play_all();
     void on_shuffle_all();

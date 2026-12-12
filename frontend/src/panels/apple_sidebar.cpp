@@ -65,7 +65,8 @@ AppleSidebar::AppleSidebar(MainWindow* main_window)
 AppleSidebar::~AppleSidebar() = default;
 
 void AppleSidebar::setup_ui() {
-    root_ = gtk_grid_new();
+    // Vertical box: navigation at the top, Appearance pinned to the bottom.
+    root_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(root_, "apple-sidebar");
     gtk_widget_set_hexpand(root_, FALSE);
     gtk_widget_set_vexpand(root_, TRUE);
@@ -82,7 +83,15 @@ void AppleSidebar::setup_ui() {
     gtk_widget_set_vexpand(grid_, FALSE);
     gtk_widget_set_valign(grid_, GTK_ALIGN_START);
     gtk_widget_set_visible(grid_, TRUE);
-    gtk_grid_attach(GTK_GRID(root_), grid_, 0, 0, 1, 1);
+    gtk_box_append(GTK_BOX(root_), grid_);
+
+    bottom_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(bottom_, "apple-sidebar-bottom");
+    gtk_widget_set_hexpand(bottom_, TRUE);
+    gtk_widget_set_vexpand(bottom_, TRUE);
+    gtk_widget_set_valign(bottom_, GTK_ALIGN_END);
+    gtk_widget_set_visible(bottom_, TRUE);
+    gtk_box_append(GTK_BOX(root_), bottom_);
 
     ensure_stylesheet(root_);
 }
@@ -104,10 +113,10 @@ void AppleSidebar::create_rows() {
     gtk_widget_set_valign(back_button_, GTK_ALIGN_CENTER);
     gtk_widget_set_hexpand(back_button_, TRUE);
     gtk_widget_set_vexpand(back_button_, FALSE);
-    gtk_widget_set_tooltip_text(back_button_, "Back to Home");
+    gtk_widget_set_tooltip_text(back_button_, "Back");
     gtk_accessible_update_property(GTK_ACCESSIBLE(back_button_),
                                    GTK_ACCESSIBLE_PROPERTY_LABEL,
-                                   "Back to Home", -1);
+                                   "Back", -1);
     g_signal_connect(back_button_, "clicked",
                      G_CALLBACK(on_back_clicked), this);
 
@@ -188,10 +197,10 @@ void AppleSidebar::create_rows() {
         ++row;
     }
 
-    create_appearance_row(row);
+    create_appearance_row();
 }
 
-void AppleSidebar::create_appearance_row(int row) {
+void AppleSidebar::create_appearance_row() {
     appearance_button_ = gtk_menu_button_new();
     gtk_widget_add_css_class(appearance_button_, "apple-nav-row");
     gtk_widget_set_hexpand(appearance_button_, TRUE);
@@ -272,7 +281,7 @@ void AppleSidebar::create_appearance_row(int row) {
     gtk_popover_set_child(GTK_POPOVER(popover), box);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(appearance_button_), popover);
     gtk_widget_set_visible(appearance_button_, TRUE);
-    gtk_grid_attach(GTK_GRID(grid_), appearance_button_, 0, row, 2, 1);
+    gtk_box_append(GTK_BOX(bottom_), appearance_button_);
     refresh_accent_swatches();
 }
 
@@ -333,6 +342,11 @@ void AppleSidebar::update_active_state() {
 
 void AppleSidebar::on_back_clicked(GtkButton*, gpointer user_data) {
     auto* self = static_cast<AppleSidebar*>(user_data);
+    if (self->main_window_) {
+        if (MiddleLibrary* middle = self->main_window_->get_middle_library()) {
+            if (middle->go_back()) return;
+        }
+    }
     self->set_active_item("home");
 }
 

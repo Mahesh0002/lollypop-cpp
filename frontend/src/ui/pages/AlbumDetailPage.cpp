@@ -325,11 +325,16 @@ void AlbumDetailPage::populate_tracks(const std::vector<Track>& tracks) {
     options.show_track_number = true;
     options.show_album = false;
 
+    // Capture the displayed order so a click seeds the queue with this track
+    // and every track below it.
+    current_track_ids_.clear();
+    current_track_ids_.reserve(tracks.size());
     for (size_t i = 0; i < tracks.size(); ++i) {
+        current_track_ids_.push_back(tracks[i].id);
         auto row = std::make_unique<TrackRow>(
             main_window_, tracks[i], static_cast<int>(i + 1), options);
         row->set_play_callback(
-            [this](const Track& t) { on_track_played(t); });
+            [this, i](const Track& t) { on_track_played(t, i); });
         row->set_like_callback(
             [this](const Track& t, bool liked) { on_track_liked(t, liked); });
 
@@ -339,10 +344,11 @@ void AlbumDetailPage::populate_tracks(const std::vector<Track>& tracks) {
     }
 }
 
-void AlbumDetailPage::on_track_played(const Track& track) {
+void AlbumDetailPage::on_track_played(const Track& /*track*/, size_t index) {
+    if (current_track_ids_.empty()) return;
     if (auto* backend = main_window_->get_backend()) {
         if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
-            player->play_track(track.id);
+            player->play_tracks(current_track_ids_, index);
         }
     }
 }
@@ -354,17 +360,19 @@ void AlbumDetailPage::on_track_liked(const Track& track, bool /*liked*/) {
 }
 
 void AlbumDetailPage::on_album_play() {
+    if (current_track_ids_.empty()) return;
     if (auto* backend = main_window_->get_backend()) {
         if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
-            player->play_tracks(current_album_.track_ids, 0);
+            player->play_tracks(current_track_ids_, 0);
         }
     }
 }
 
 void AlbumDetailPage::on_album_shuffle() {
+    if (current_track_ids_.empty()) return;
     if (auto* backend = main_window_->get_backend()) {
         if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
-            std::vector<std::string> shuffled = current_album_.track_ids;
+            std::vector<std::string> shuffled = current_track_ids_;
             std::mt19937_64 rng(std::random_device{}());
             std::shuffle(shuffled.begin(), shuffled.end(), rng);
             player->play_tracks(shuffled, 0);

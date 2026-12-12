@@ -78,6 +78,7 @@ int role_index(TrackColumnRole role) {
         case TrackColumnRole::Genre:
         case TrackColumnRole::DateAdded:
         case TrackColumnRole::Duration:
+        case TrackColumnRole::PlayCount:
         case TrackColumnRole::Favourite:
             break;
     }
@@ -191,10 +192,37 @@ void track_columns_allocate(GtkWidget* widget, int width, int height,
                            &child_min, &child_nat, nullptr, nullptr);
         const int idx = role_index(column_role(children[i]));
         if (idx < 0) {
-            // Fixed columns must use their configured size request, not the
-            // label's natural text width. Otherwise a long genre (or an
-            // 8-digit year tag) widens only that row and breaks alignment.
-            widths[i] = child_min > 0 ? child_min : child_nat;
+            // Fixed columns use their configured metric width, never the
+            // child's natural text width. A header label such as "Duration"
+            // is wider than the 58px value column; letting it win would widen
+            // only the header and shift every flexible column out of line
+            // with the rows below.
+            switch (column_role(children[i])) {
+                case TrackColumnRole::Year:
+                    widths[i] = track_list_metrics::kYearWidth;
+                    break;
+                case TrackColumnRole::Genre:
+                    widths[i] = track_list_metrics::kGenreWidth;
+                    break;
+                case TrackColumnRole::DateAdded:
+                    widths[i] = track_list_metrics::kDateAddedWidth;
+                    break;
+                case TrackColumnRole::Duration:
+                    widths[i] = track_list_metrics::kDurationWidth;
+                    break;
+                case TrackColumnRole::PlayCount:
+                    widths[i] = track_list_metrics::kPlayCountWidth;
+                    break;
+                case TrackColumnRole::Favourite:
+                    widths[i] = track_list_metrics::kLikeColumnWidth;
+                    break;
+                case TrackColumnRole::Fixed:
+                case TrackColumnRole::Title:
+                case TrackColumnRole::Artist:
+                case TrackColumnRole::Album:
+                    widths[i] = child_min > 0 ? child_min : child_nat;
+                    break;
+            }
             fixed_total += widths[i];
         } else {
             flex_minimum[idx] = child_min;
@@ -505,45 +533,65 @@ void TrackRow::setup_ui() {
         gtk_box_append(GTK_BOX(box), duration_label_.get());
     }
 
+    // Play count
+    if (options_.show_play_count) {
+        const std::string plays_text = std::to_string(track_.play_count);
+        play_count_label_.reset(gtk_label_new(plays_text.c_str()));
+        g_object_ref_sink(play_count_label_.get());
+        gtk_widget_add_css_class(play_count_label_.get(),
+                                 "track-row-play-count");
+        gtk_label_set_xalign(GTK_LABEL(play_count_label_.get()), 1.0);
+        gtk_widget_set_size_request(play_count_label_.get(),
+                                    track_list_metrics::kPlayCountWidth, -1);
+        gtk_widget_set_valign(play_count_label_.get(), GTK_ALIGN_CENTER);
+        gtk_widget_set_tooltip_text(play_count_label_.get(), "Play count");
+        set_track_column_role(play_count_label_.get(),
+                              TrackColumnRole::PlayCount);
+        gtk_widget_set_visible(play_count_label_.get(), TRUE);
+        gtk_box_append(GTK_BOX(box), play_count_label_.get());
+    }
+
     // Like button
-    like_button_.reset(gtk_button_new());
-    g_object_ref_sink(like_button_.get());
-    gtk_button_set_has_frame(GTK_BUTTON(like_button_.get()), FALSE);
-    gtk_widget_set_size_request(like_button_.get(),
-                                track_list_metrics::kLikeButtonSize,
-                                track_list_metrics::kLikeButtonSize);
-    gtk_widget_add_css_class(like_button_.get(), "track-row-like-button");
-    if (liked_) gtk_widget_add_css_class(like_button_.get(), "liked");
-    const std::string like_label =
-        std::string(liked_ ? "Unlike " : "Like ") + track_.title;
-    gtk_widget_set_tooltip_text(like_button_.get(), like_label.c_str());
-    accessibility::set_label(like_button_.get(), like_label.c_str());
-    GtkWidget* like_icon = gtk_image_new_from_icon_name(
-        liked_ ? "starred-symbolic" : "non-starred-symbolic");
-    gtk_image_set_pixel_size(GTK_IMAGE(like_icon),
-                              track_list_metrics::kLikeIconSize);
-    gtk_button_set_child(GTK_BUTTON(like_button_.get()), like_icon);
-    gtk_widget_set_halign(like_button_.get(), GTK_ALIGN_END);
-    // Consistent spacing on all four sides.
-    gtk_widget_set_margin_start(like_button_.get(),
-                                track_list_metrics::kLikeMargin);
-    gtk_widget_set_margin_end(like_button_.get(),
-                              track_list_metrics::kLikeMargin);
-    gtk_widget_set_margin_top(like_button_.get(), 0);
-    gtk_widget_set_margin_bottom(like_button_.get(), 0);
-    g_signal_connect(like_button_.get(), "clicked",
-                     G_CALLBACK(on_like_clicked), this);
-    // Remember star presses so the row's activate signal doesn't also play.
-    auto* like_gesture = gtk_gesture_click_new();
-    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(like_gesture),
-                                  GDK_BUTTON_PRIMARY);
-    g_signal_connect(like_gesture, "pressed",
-                     G_CALLBACK(on_like_pressed), this);
-    gtk_widget_add_controller(like_button_.get(),
-                              GTK_EVENT_CONTROLLER(like_gesture));
-    set_track_column_role(like_button_.get(), TrackColumnRole::Favourite);
-    gtk_widget_set_visible(like_button_.get(), TRUE);
-    gtk_box_append(GTK_BOX(box), like_button_.get());
+    if (options_.show_favourite) {
+        like_button_.reset(gtk_button_new());
+        g_object_ref_sink(like_button_.get());
+        gtk_button_set_has_frame(GTK_BUTTON(like_button_.get()), FALSE);
+        gtk_widget_set_size_request(like_button_.get(),
+                                    track_list_metrics::kLikeButtonSize,
+                                    track_list_metrics::kLikeButtonSize);
+        gtk_widget_add_css_class(like_button_.get(), "track-row-like-button");
+        if (liked_) gtk_widget_add_css_class(like_button_.get(), "liked");
+        const std::string like_label =
+            std::string(liked_ ? "Unlike " : "Like ") + track_.title;
+        gtk_widget_set_tooltip_text(like_button_.get(), like_label.c_str());
+        accessibility::set_label(like_button_.get(), like_label.c_str());
+        GtkWidget* like_icon = gtk_image_new_from_icon_name(
+            liked_ ? "starred-symbolic" : "non-starred-symbolic");
+        gtk_image_set_pixel_size(GTK_IMAGE(like_icon),
+                                 track_list_metrics::kLikeIconSize);
+        gtk_button_set_child(GTK_BUTTON(like_button_.get()), like_icon);
+        gtk_widget_set_halign(like_button_.get(), GTK_ALIGN_END);
+        // Consistent spacing on all four sides.
+        gtk_widget_set_margin_start(like_button_.get(),
+                                    track_list_metrics::kLikeMargin);
+        gtk_widget_set_margin_end(like_button_.get(),
+                                  track_list_metrics::kLikeMargin);
+        gtk_widget_set_margin_top(like_button_.get(), 0);
+        gtk_widget_set_margin_bottom(like_button_.get(), 0);
+        g_signal_connect(like_button_.get(), "clicked",
+                         G_CALLBACK(on_like_clicked), this);
+        // Remember star presses so the row's activate signal doesn't also play.
+        auto* like_gesture = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(like_gesture),
+                                      GDK_BUTTON_PRIMARY);
+        g_signal_connect(like_gesture, "pressed",
+                         G_CALLBACK(on_like_pressed), this);
+        gtk_widget_add_controller(like_button_.get(),
+                                  GTK_EVENT_CONTROLLER(like_gesture));
+        set_track_column_role(like_button_.get(), TrackColumnRole::Favourite);
+        gtk_widget_set_visible(like_button_.get(), TRUE);
+        gtk_box_append(GTK_BOX(box), like_button_.get());
+    }
 
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(widget_.get()), box);
 
@@ -590,6 +638,7 @@ void TrackRow::set_playing(bool playing) {
 
 void TrackRow::set_liked(bool liked) {
     liked_ = liked;
+    if (!like_button_) return;
     if (liked_) {
         gtk_widget_add_css_class(like_button_.get(), "liked");
     } else {
@@ -701,6 +750,10 @@ void TrackRow::create_context_menu() {
         (GActionEntry[]){
             { "play", [](GSimpleAction*, GVariant*, gpointer self) {
                 auto* row = static_cast<TrackRow*>(self);
+                // The popover/action group can outlive this row; never
+                // dereference a destroyed TrackRow (FE-6). Pointer-value
+                // lookup only -- no dereference of `row` here.
+                if (!row || live_rows_.find(row) == live_rows_.end()) return;
                 if (row->play_cb_) {
                     row->play_cb_(row->track_);
                 } else if (row->main_window_) {
@@ -712,28 +765,52 @@ void TrackRow::create_context_menu() {
             }, nullptr, nullptr, nullptr },
             { "toggle-like", [](GSimpleAction*, GVariant*, gpointer self) {
                 auto* row = static_cast<TrackRow*>(self);
+                // The popover/action group can outlive this row; never
+                // dereference a destroyed TrackRow (FE-6). Pointer-value
+                // lookup only -- no dereference of `row` here.
+                if (!row || live_rows_.find(row) == live_rows_.end()) return;
                 const bool liked = !row->liked_;
                 update_liked_state(row->track_.id, liked);
                 if (row->like_cb_) row->like_cb_(row->track_, liked);
             }, nullptr, nullptr, nullptr },
             { "play-next", [](GSimpleAction*, GVariant*, gpointer self) {
                 auto* row = static_cast<TrackRow*>(self);
+                // The popover/action group can outlive this row; never
+                // dereference a destroyed TrackRow (FE-6). Pointer-value
+                // lookup only -- no dereference of `row` here.
+                if (!row || live_rows_.find(row) == live_rows_.end()) return;
                 if (row->queue_action_cb_) row->queue_action_cb_(row->track_, "play_next");
             }, nullptr, nullptr, nullptr },
             { "add-to-queue", [](GSimpleAction*, GVariant*, gpointer self) {
                 auto* row = static_cast<TrackRow*>(self);
+                // The popover/action group can outlive this row; never
+                // dereference a destroyed TrackRow (FE-6). Pointer-value
+                // lookup only -- no dereference of `row` here.
+                if (!row || live_rows_.find(row) == live_rows_.end()) return;
                 if (row->queue_action_cb_) row->queue_action_cb_(row->track_, "add_to_queue");
             }, nullptr, nullptr, nullptr },
             { "remove-from-queue", [](GSimpleAction*, GVariant*, gpointer self) {
                 auto* row = static_cast<TrackRow*>(self);
+                // The popover/action group can outlive this row; never
+                // dereference a destroyed TrackRow (FE-6). Pointer-value
+                // lookup only -- no dereference of `row` here.
+                if (!row || live_rows_.find(row) == live_rows_.end()) return;
                 if (row->queue_action_cb_) row->queue_action_cb_(row->track_, "remove_from_queue");
             }, nullptr, nullptr, nullptr },
             { "play-last", [](GSimpleAction*, GVariant*, gpointer self) {
                 auto* row = static_cast<TrackRow*>(self);
+                // The popover/action group can outlive this row; never
+                // dereference a destroyed TrackRow (FE-6). Pointer-value
+                // lookup only -- no dereference of `row` here.
+                if (!row || live_rows_.find(row) == live_rows_.end()) return;
                 if (row->queue_action_cb_) row->queue_action_cb_(row->track_, "play_last");
             }, nullptr, nullptr, nullptr },
             { "add-to-playlist", [](GSimpleAction*, GVariant*, gpointer self) {
                 auto* row = static_cast<TrackRow*>(self);
+                // The popover/action group can outlive this row; never
+                // dereference a destroyed TrackRow (FE-6). Pointer-value
+                // lookup only -- no dereference of `row` here.
+                if (!row || live_rows_.find(row) == live_rows_.end()) return;
                 if (row->queue_action_cb_) row->queue_action_cb_(row->track_, "add_to_playlist");
             }, nullptr, nullptr, nullptr },
         }, 7, this);

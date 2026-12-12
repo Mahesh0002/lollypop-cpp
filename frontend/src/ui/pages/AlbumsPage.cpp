@@ -73,8 +73,11 @@ std::optional<AlbumsPage::SortMode> sort_mode_from_action(const char* name) {
 
 } // namespace
 
-AlbumsPage::AlbumsPage(MainWindow* main_window, ILibraryService* library_service)
-    : main_window_(main_window), library_service_(library_service) {
+AlbumsPage::AlbumsPage(MainWindow* main_window, ILibraryService* library_service,
+                       bool favourites_only)
+    : main_window_(main_window),
+      library_service_(library_service),
+      favourites_only_(favourites_only) {
     setup_ui();
 }
 
@@ -115,7 +118,8 @@ void AlbumsPage::setup_ui() {
     gtk_widget_set_valign(title_block, GTK_ALIGN_CENTER);
     gtk_widget_set_visible(title_block, TRUE);
 
-    GtkWidget* title = gtk_label_new("Albums");
+    GtkWidget* title = gtk_label_new(favourites_only_ ? "Favourite Albums"
+                                                      : "Albums");
     gtk_widget_add_css_class(title, "page-title");
     gtk_label_set_xalign(GTK_LABEL(title), 0.0);
     gtk_widget_set_halign(title, GTK_ALIGN_START);
@@ -158,13 +162,20 @@ void AlbumsPage::setup_ui() {
     gtk_box_append(GTK_BOX(root_.get()), grid_.get());
 
     empty_state_ = std::make_unique<EmptyState>();
-    empty_state_->setup("folder-music-symbolic", "No albums yet",
-                        "Add music to your library to see albums here.");
+    if (favourites_only_) {
+        empty_state_->setup("emblem-favorite-symbolic",
+                            "No favourite albums yet",
+                            "Use the heart on an album to keep it here.");
+    } else {
+        empty_state_->setup("folder-music-symbolic", "No albums yet",
+                            "Add music to your library to see albums here.");
+    }
     gtk_widget_set_visible(empty_state_->get_widget(), FALSE);
     gtk_box_append(GTK_BOX(root_.get()), empty_state_->get_widget());
 
     error_state_ = std::make_unique<ErrorState>();
-    error_state_->setup("Albums unavailable",
+    error_state_->setup(favourites_only_ ? "Favourite albums unavailable"
+                                         : "Albums unavailable",
                         "The library could not be loaded. Try again.",
                         [this] { refresh(); });
     gtk_widget_set_visible(error_state_->get_widget(), FALSE);
@@ -185,7 +196,9 @@ void AlbumsPage::refresh() {
         return;
     }
 
-    std::vector<Album> albums = library_service_->get_all_albums();
+    std::vector<Album> albums =
+        favourites_only_ ? library_service_->get_favourite_albums()
+                         : library_service_->get_all_albums();
     sorted_albums(albums);
 
     favourite_album_ids_.clear();

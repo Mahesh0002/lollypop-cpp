@@ -1,20 +1,20 @@
 # Tests
 find_package(GTest REQUIRED)
 
-# Storage tests - DISABLED: missing implementations for get_track_count, get_album_count, get_artist_count, update_track
-# add_executable(test_storage
-#     test_storage.cpp
-# )
-# 
-# target_link_libraries(test_storage PRIVATE
-#     lollypop-storage
-#     ${SQLITE3_LIBRARIES}
-#     ${GLIB_LIBRARIES}
-#     GTest::gtest
-#     GTest::gtest_main
-# )
-# 
-# add_test(NAME storage_tests COMMAND test_storage)
+# Storage tests (STO-2 genre-DAG coverage lives here).
+add_executable(test_storage
+    test_storage.cpp
+)
+
+target_link_libraries(test_storage PRIVATE
+    lollypop-storage
+    ${SQLITE3_LIBRARIES}
+    ${GLIB_LIBRARIES}
+    GTest::gtest
+    GTest::gtest_main
+)
+
+add_test(NAME storage_tests COMMAND test_storage)
 
 # Backend tests
 add_executable(test_backend
@@ -32,6 +32,25 @@ target_link_libraries(test_backend PRIVATE
 )
 
 add_test(NAME backend_tests COMMAND test_backend)
+
+# HIGH-severity regression tests (LYR-1, EXT-1, LYR-2, STO-1).
+# LrcParser.cpp lives in the frontend target, so compile it in directly.
+add_executable(test_regressions
+    test_regressions.cpp
+    ${CMAKE_SOURCE_DIR}/src/lyrics/LrcParser.cpp
+)
+
+target_link_libraries(test_regressions PRIVATE
+    lollypop-backend
+    lollypop-storage
+    ${SQLITE3_LIBRARIES}
+    ${GLIB_LIBRARIES}
+    ${GIO_LIBRARIES}
+    GTest::gtest
+    GTest::gtest_main
+)
+
+add_test(NAME regression_tests COMMAND test_regressions)
 
 # EventBus tests
 add_executable(test_eventbus

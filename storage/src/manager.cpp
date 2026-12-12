@@ -32,6 +32,13 @@ constexpr const char* kTrackColumns =
     "year, duration, file_path, artwork_path, liked, play_count, last_played, "
     "date_added";
 
+constexpr const char* kTrackColumnsAliasedT =
+    "t.id, t.title, t.artist, t.album, "
+    "t.album_artist, t.genre, t.track_number, "
+    "t.disc_number, t.year, t.duration, t.file_path, "
+    "t.artwork_path, t.embedded_lyrics, t.liked, t.play_count, t.last_played, "
+    "t.date_added";
+
 constexpr const char* kTrackColumnsQualified =
     "tracks.id, tracks.title, tracks.artist, tracks.album, "
     "tracks.album_artist, tracks.genre, tracks.track_number, "
@@ -86,7 +93,7 @@ namespace lollypop {
 struct StorageManager::Impl {
     sqlite3* db = nullptr;
     std::string db_path;
-    int schema_version = 6;
+    int schema_version = 7;
 
     std::mutex ro_mutex;
     std::vector<sqlite3*> read_only_connections;
@@ -252,6 +259,7 @@ bool StorageManager::migrate_schema(int from_version, int to_version) {
                 track_id TEXT PRIMARY KEY,
                 text TEXT NOT NULL,
                 synced INTEGER DEFAULT 0,
+                source TEXT DEFAULT '',
                 FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
             );
             CREATE TABLE IF NOT EXISTS preferences (
@@ -310,7 +318,28 @@ bool StorageManager::migrate_schema(int from_version, int to_version) {
         }
     }
 
-    if (from_version < 4) {
+    // Column-existence check shared by the ALTER migrations below (v6 style):
+    // a column may already exist (created by the v1 schema on fresh DBs), and
+    // a duplicate ADD COLUMN would fail the whole migration (STO-5).
+    auto has_column = [](sqlite3* db, const char* table, const char* column) {
+        const std::string pragma = std::string("PRAGMA table_info(") + table + ");";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db, pragma.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+            return false;
+        }
+        bool found = false;
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char* name = sqlite3_column_text(stmt, 1);
+            if (name && std::string(reinterpret_cast<const char*>(name)) == column) {
+                found = true;
+                break;
+            }
+        }
+        sqlite3_finalize(stmt);
+        return found;
+    };
+
+    if (from_version < 4 && !has_column(impl_->db, "tracks", "embedded_lyrics")) {
         const char* sql = R"(
             ALTER TABLE tracks ADD COLUMN embedded_lyrics TEXT;
         )";
@@ -323,39 +352,30 @@ bool StorageManager::migrate_schema(int from_version, int to_version) {
     }
 
     if (from_version < 5) {
-        const char* sql = R"(
-            ALTER TABLE albums ADD COLUMN favorite INTEGER DEFAULT 0;
-            ALTER TABLE playlists ADD COLUMN is_smart INTEGER DEFAULT 0;
-            ALTER TABLE playlists ADD COLUMN smart_criteria TEXT DEFAULT '';
-        )";
-        char* error = nullptr;
-        if (sqlite3_exec(impl_->db, sql, nullptr, nullptr, &error) != SQLITE_OK) {
-            std::cerr << "Schema migration v5 failed: " << (error ? error : "unknown") << std::endl;
-            sqlite3_free(error);
-            return false;
+        struct ColumnAddition { const char* table; const char* column; const char* sql; };
+        const ColumnAddition additions[] = {
+            {"albums", "favorite",
+             "ALTER TABLE albums ADD COLUMN favorite INTEGER DEFAULT 0;"},
+            {"playlists", "is_smart",
+             "ALTER TABLE playlists ADD COLUMN is_smart INTEGER DEFAULT 0;"},
+            {"playlists", "smart_criteria",
+             "ALTER TABLE playlists ADD COLUMN smart_criteria TEXT DEFAULT '';"},
+        };
+        for (const auto& addition : additions) {
+            if (has_column(impl_->db, addition.table, addition.column)) continue;
+            char* error = nullptr;
+            if (sqlite3_exec(impl_->db, addition.sql, nullptr, nullptr, &error) != SQLITE_OK) {
+                std::cerr << "Schema migration v5 failed: "
+                          << (error ? error : "unknown") << std::endl;
+                sqlite3_free(error);
+                return false;
+            }
         }
     }
 
     if (from_version < 6) {
         // v1 already creates artists.artwork_path. Adding it unconditionally
         // breaks fresh databases, so only migrate older schemas that need it.
-        auto has_column = [](sqlite3* db, const char* table, const char* column) {
-            const std::string pragma = std::string("PRAGMA table_info(") + table + ");";
-            sqlite3_stmt* stmt = nullptr;
-            if (sqlite3_prepare_v2(db, pragma.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
-                return false;
-            }
-            bool found = false;
-            while (sqlite3_step(stmt) == SQLITE_ROW) {
-                const unsigned char* name = sqlite3_column_text(stmt, 1);
-                if (name && std::string(reinterpret_cast<const char*>(name)) == column) {
-                    found = true;
-                    break;
-                }
-            }
-            sqlite3_finalize(stmt);
-            return found;
-        };
 
         if (!has_column(impl_->db, "artists", "artwork_path")) {
             const char* sql = R"(
@@ -368,6 +388,18 @@ bool StorageManager::migrate_schema(int from_version, int to_version) {
                 sqlite3_free(error);
                 return false;
             }
+        }
+    }
+
+    if (from_version < 7 && !has_column(impl_->db, "lyrics", "source")) {
+        const char* sql = R"(
+            ALTER TABLE lyrics ADD COLUMN source TEXT DEFAULT '';
+        )";
+        char* error = nullptr;
+        if (sqlite3_exec(impl_->db, sql, nullptr, nullptr, &error) != SQLITE_OK) {
+            std::cerr << "Schema migration v7 failed: " << (error ? error : "unknown") << std::endl;
+            sqlite3_free(error);
+            return false;
         }
     }
 
@@ -492,6 +524,8 @@ void StorageManager::backfill_library_index(sqlite3* db) {
          AND a.artist = COALESCE(NULLIF(t.album_artist, ''), t.artist)
         WHERE t.album IS NOT NULL AND t.album != '';
     )");
+    // Index tracks that predated the FTS5 table/triggers in existing DBs.
+    run("INSERT INTO tracks_fts(tracks_fts) VALUES('rebuild');");
     run(R"(
         INSERT OR IGNORE INTO artist_albums (artist_id, album_id)
         SELECT ar.id, a.id FROM albums a
@@ -532,6 +566,29 @@ std::string StorageManager::ensure_album_artist_relationships(const Track& track
             if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
                 sqlite3_bind_text(stmt, 1, artist_id.c_str(), -1, SQLITE_TRANSIENT);
                 sqlite3_bind_text(stmt, 2, album_artist.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(stmt, 3, now);
+                sqlite3_step(stmt);
+                sqlite3_finalize(stmt);
+            }
+        }
+    }
+
+    // 1c. Ensure the track artist also has a row when it differs from the
+    // album artist (various-artists albums).
+    if (!track.artist.empty() && track.artist != album_artist) {
+        const char* sql = "SELECT id FROM artists WHERE name = ?;";
+        sqlite3_stmt* stmt;
+        bool exists = false;
+        if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_text(stmt, 1, track.artist.c_str(), -1, SQLITE_TRANSIENT);
+            exists = sqlite3_step(stmt) == SQLITE_ROW;
+            sqlite3_finalize(stmt);
+        }
+        if (!exists) {
+            const char* ins = "INSERT INTO artists (id, name, date_added) VALUES (?, ?, ?);";
+            if (sqlite3_prepare_v2(db, ins, -1, &stmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_text(stmt, 1, lower_hex_randomblob(8).c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(stmt, 2, track.artist.c_str(), -1, SQLITE_TRANSIENT);
                 sqlite3_bind_int64(stmt, 3, now);
                 sqlite3_step(stmt);
                 sqlite3_finalize(stmt);
@@ -821,11 +878,12 @@ Track StorageManager::get_track_by_path(const std::string& file_path) {
 
 std::vector<Track> StorageManager::get_tracks_by_artist(const std::string& artist_name) {
     std::vector<Track> tracks;
-    std::string sql_str = std::string("SELECT ") + kTrackColumnsQualified + " FROM tracks WHERE artist = ? ORDER BY album, track_number;";
+    std::string sql_str = std::string("SELECT ") + kTrackColumnsQualified + " FROM tracks WHERE artist = ? OR album_artist = ? ORDER BY album, track_number;";
     const char* sql = sql_str.c_str();
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_text(stmt, 1, artist_name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, artist_name.c_str(), -1, SQLITE_TRANSIENT);
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             tracks.push_back(row_to_track(stmt));
         }
@@ -836,7 +894,9 @@ std::vector<Track> StorageManager::get_tracks_by_artist(const std::string& artis
 
 std::vector<Track> StorageManager::get_tracks_by_genre(const std::string& genre) {
     std::vector<Track> tracks;
-    std::string sql_str = std::string("SELECT ") + kTrackColumnsQualified + " FROM tracks t JOIN track_genres tg ON t.id = tg.track_id WHERE tg.genre = ? ORDER BY t.artist, t.album, t.track_number;";
+    std::string sql_str = std::string("SELECT ") + kTrackColumnsQualified +
+        " FROM tracks WHERE tracks.genre = ? "
+        "ORDER BY tracks.artist, tracks.album, tracks.track_number;";
     const char* sql = sql_str.c_str();
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
@@ -852,7 +912,10 @@ std::vector<Track> StorageManager::get_tracks_by_genre(const std::string& genre)
 std::vector<Track> StorageManager::get_smart_playlist_tracks(const std::string& playlist_id) {
     std::vector<Track> tracks;
     // Join playlist_tracks and ORDER BY playlist_tracks.position
-    std::string sql_str = std::string("SELECT ") + kTrackColumnsQualified +
+    // NOTE: columns must be t.* here, not tracks.*: once the table is
+    // aliased to `t`, the original name no longer resolves ("no such
+    // column: tracks.id") and the prepare silently returned zero rows.
+    std::string sql_str = std::string("SELECT ") + kTrackColumnsAliasedT +
         " FROM tracks t JOIN playlist_tracks pt ON t.id = pt.track_id "
         "WHERE pt.playlist_id = ? ORDER BY pt.position;";
     const char* sql = sql_str.c_str();
@@ -875,8 +938,8 @@ std::vector<Track> StorageManager::search_tracks_fts(const std::string& query) {
     // Join FTS table explicitly: tracks.rowid = tracks_fts.rowid
     // Use alias for MATCH and bm25() to avoid "no such column" error
     std::string sql_str = std::string("SELECT ") + kTrackColumnsQualified +
-        " FROM tracks t JOIN tracks_fts f ON t.rowid = f.rowid "
-        "WHERE f MATCH ? ORDER BY bm25(f);";
+        " FROM tracks JOIN tracks_fts ON tracks.rowid = tracks_fts.rowid "
+        "WHERE tracks_fts MATCH ? ORDER BY bm25(tracks_fts);";
     const char* sql = sql_str.c_str();
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
@@ -1042,7 +1105,7 @@ std::vector<Album> StorageManager::get_albums_by_artist(const std::string& artis
 
 Album StorageManager::get_album(const std::string& album_id) {
     Album album;
-    const char* sql = "SELECT id, title, artist, year, artwork_path, date_added FROM albums WHERE id = ?;";
+    const char* sql = "SELECT id, title, artist, year, artwork_path, date_added, favorite FROM albums WHERE id = ?;";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_text(stmt, 1, album_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -1053,6 +1116,7 @@ Album StorageManager::get_album(const std::string& album_id) {
             album.year = sqlite3_column_int(stmt, 3);
             album.artwork_path = column_text(stmt, 4);
             album.date_added = sqlite3_column_int64(stmt, 5);
+            album.favorite = sqlite3_column_int(stmt, 6) != 0;
             auto tracks = get_tracks_by_album(album_id);
             for (const auto& t : tracks) album.track_ids.push_back(t.id);
         }
@@ -1087,7 +1151,7 @@ std::vector<Album> StorageManager::get_favourite_albums() {
 std::vector<Track> StorageManager::get_tracks_by_album(const std::string& album_id) {
     std::vector<Track> tracks;
     // Join album_tracks to get tracks for this album_id (not just by title)
-    std::string sql_str = std::string("SELECT ") + kTrackColumnsQualified +
+    std::string sql_str = std::string("SELECT ") + kTrackColumnsAliasedT +
         " FROM tracks t JOIN album_tracks at ON t.id = at.track_id "
         "WHERE at.album_id = ? ORDER BY t.track_number;";
     const char* sql = sql_str.c_str();
@@ -1210,12 +1274,17 @@ std::vector<Playlist> StorageManager::get_all_playlists() {
             pl.name = column_text(stmt, 1);
             pl.date_created = sqlite3_column_int64(stmt, 2);
             pl.date_modified = sqlite3_column_int64(stmt, 3);
-            pl.track_ids.clear();
-            auto tracks = get_smart_playlist_tracks(pl.id);
-            for (const auto& t : tracks) pl.track_ids.push_back(t.id);
             playlists.push_back(std::move(pl));
         }
         sqlite3_finalize(stmt);
+        // Fill track ids only after the outer statement is finalized:
+        // nesting a query on the same connection mid-step fails (STO-2
+        // suite prerequisite fix in PlaylistOperations).
+        for (auto& pl : playlists) {
+            pl.track_ids.clear();
+            for (const auto& tr : get_smart_playlist_tracks(pl.id))
+                pl.track_ids.push_back(tr.id);
+        }
     }
     return playlists;
 }
@@ -1231,18 +1300,19 @@ Playlist StorageManager::get_playlist(const std::string& playlist_id) {
             pl.name = column_text(stmt, 1);
             pl.date_created = sqlite3_column_int64(stmt, 2);
             pl.date_modified = sqlite3_column_int64(stmt, 3);
-            pl.track_ids.clear();
-            auto tracks = get_smart_playlist_tracks(pl.id);
-            for (const auto& t : tracks) pl.track_ids.push_back(t.id);
         }
         sqlite3_finalize(stmt);
+        const auto tracks = get_smart_playlist_tracks(pl.id);
+        for (const auto& tr : tracks) pl.track_ids.push_back(tr.id);
     }
     return pl;
 }
 
 std::vector<std::string> StorageManager::get_all_genres() {
     std::vector<std::string> genres;
-    const char* sql = "SELECT DISTINCT genre FROM track_genres ORDER BY genre;";
+    const char* sql =
+        "SELECT DISTINCT genre FROM tracks "
+        "WHERE genre IS NOT NULL AND TRIM(genre) <> '' ORDER BY genre;";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
         while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -1255,7 +1325,13 @@ std::vector<std::string> StorageManager::get_all_genres() {
 
 std::vector<std::string> StorageManager::get_genre_descendants(const std::string& genre) {
     std::vector<std::string> descendants;
-    const char* sql = "SELECT child FROM genre_edges WHERE parent = ?;";
+    // Recursive, cycle-safe (UNION dedups) descendant walk (STO-2).
+    const char* sql =
+        "WITH RECURSIVE reach(node) AS ("
+        " SELECT child FROM genre_edges WHERE parent = ?"
+        " UNION"
+        " SELECT e.child FROM genre_edges e JOIN reach r ON e.parent = r.node)"
+        " SELECT node FROM reach;";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_text(stmt, 1, genre.c_str(), -1, SQLITE_TRANSIENT);
@@ -1296,8 +1372,6 @@ std::vector<Track> StorageManager::get_tracks_paginated(int limit,
          sort_column == "play_count" || sort_column == "last_played" ||
          sort_column == "year" || sort_column == "track_number" ||
          sort_column == "liked");
-    // Qualify the column so a genre-filtered join cannot make "genre"
-    // ambiguous between tracks and track_genres.
     const std::string column = "tracks." + sort_column;
 
     std::vector<Track> tracks;
@@ -1308,31 +1382,23 @@ std::vector<Track> StorageManager::get_tracks_paginated(int limit,
     const std::string cols = kTrackColumnsQualified;
     std::string sql;
 
-    std::string from_clause = "FROM tracks";
-    if (!genre_filter.empty()) {
-        from_clause += " JOIN track_genres tg ON tracks.id = tg.track_id";
-    }
-
     if (last_id.empty()) {
-        sql = "SELECT " + cols + " " + from_clause;
+        sql = "SELECT " + cols + " FROM tracks";
         if (!genre_filter.empty()) {
-            sql += " WHERE tg.genre = ?";
+            sql += " WHERE tracks.genre = ?";
         }
         sql += " ORDER BY " + column + ", id LIMIT ?;";
     } else {
         std::string where_clause;
         if (!genre_filter.empty()) {
-            where_clause = "WHERE tg.genre = ? AND (";
+            where_clause = "WHERE tracks.genre = ? AND (";
         } else {
             where_clause = "WHERE (";
         }
         where_clause += column + " > ? OR (" + column + " = ? AND id > ?))";
 
-        sql = "SELECT " + cols + " FROM tracks";
-        if (!genre_filter.empty()) {
-            sql += " JOIN track_genres tg ON tracks.id = tg.track_id";
-        }
-        sql += " " + where_clause + " ORDER BY " + column + ", id LIMIT ?;";
+        sql = "SELECT " + cols + " FROM tracks " + where_clause +
+              " ORDER BY " + column + ", id LIMIT ?;";
     }
 
     sqlite3_stmt* stmt;
@@ -1419,6 +1485,26 @@ bool StorageManager::is_album_favorited(const std::string& album_id) {
 
 bool StorageManager::add_genre_edge(const std::string& parent, const std::string& child) {
     if (parent == child) return false;
+    // Reject edges that would close a cycle: child must not already reach
+    // parent through existing edges (STO-2).
+    {
+        const char* cycle_sql =
+            "WITH RECURSIVE reach(node) AS ("
+            " SELECT child FROM genre_edges WHERE parent = ?"
+            " UNION"
+            " SELECT e.child FROM genre_edges e JOIN reach r ON e.parent = r.node)"
+            " SELECT COUNT(*) FROM reach WHERE node = ?;";
+        sqlite3_stmt* stmt;
+        if (sqlite3_prepare_v2(impl_->db, cycle_sql, -1, &stmt, nullptr) != SQLITE_OK)
+            return false;
+        sqlite3_bind_text(stmt, 1, child.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, parent.c_str(), -1, SQLITE_TRANSIENT);
+        bool reaches = false;
+        if (sqlite3_step(stmt) == SQLITE_ROW)
+            reaches = sqlite3_column_int(stmt, 0) > 0;
+        sqlite3_finalize(stmt);
+        if (reaches) return false;
+    }
     const char* sql = "INSERT OR IGNORE INTO genre_edges (parent, child) VALUES (?, ?);";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
@@ -1511,8 +1597,10 @@ std::optional<std::string> StorageManager::get_preference(const std::string& key
     sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_TRANSIENT);
     std::optional<std::string> result;
     if (sqlite3_step(stmt) == SQLITE_ROW) {
-        std::string value = column_text(stmt, 0);
-        if (!value.empty()) result = value;
+        // An existing row with "" is a stored empty value, distinct from a
+        // missing key (nullopt above). (STO-6; unrelated to set_lyrics("")
+        // which deletes the lyrics row.)
+        result = column_text(stmt, 0);
     }
     sqlite3_finalize(stmt);
     return result;
@@ -1600,27 +1688,33 @@ bool StorageManager::vacuum() {
 }
 
 bool StorageManager::set_lyrics(const std::string& track_id, const std::string& text, bool synced, const std::string& source) {
-    const char* sql = "INSERT OR REPLACE INTO lyrics (track_id, text, synced) VALUES (?, ?, ?);";
+    // Empty text is an explicit clear, not a cacheable entry: remove any row
+    // so a later lookup misses instead of treating "" as permanent lyrics.
+    if (text.empty()) return delete_lyrics(track_id);
+    const char* sql = "INSERT OR REPLACE INTO lyrics (track_id, text, synced, source) VALUES (?, ?, ?, ?);";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
     sqlite3_bind_text(stmt, 1, track_id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 2, text.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(stmt, 3, synced ? 1 : 0);
+    sqlite3_bind_text(stmt, 4, source.c_str(), -1, SQLITE_TRANSIENT);
     int rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
     return rc == SQLITE_DONE;
 }
 
 std::optional<Lyrics> StorageManager::get_lyrics(const std::string& track_id) const {
-    const char* sql = "SELECT text, synced FROM lyrics WHERE track_id = ?;";
+    const char* sql = "SELECT track_id, text, synced, source FROM lyrics WHERE track_id = ?;";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK) return std::nullopt;
     sqlite3_bind_text(stmt, 1, track_id.c_str(), -1, SQLITE_TRANSIENT);
     std::optional<Lyrics> result;
     if (sqlite3_step(stmt) == SQLITE_ROW) {
         Lyrics lyrics;
-        lyrics.text = column_text(stmt, 0);
-        lyrics.synced = sqlite3_column_int(stmt, 1) != 0;
+        lyrics.track_id = column_text(stmt, 0);
+        lyrics.text = column_text(stmt, 1);
+        lyrics.synced = sqlite3_column_int(stmt, 2) != 0;
+        lyrics.source = column_text(stmt, 3);
         result = lyrics;
     }
     sqlite3_finalize(stmt);
@@ -1637,13 +1731,101 @@ bool StorageManager::delete_lyrics(const std::string& track_id) {
     return rc == SQLITE_DONE;
 }
 
+std::vector<std::string> StorageManager::prune_orphaned_entities() {
+    // Delete junction/child rows referencing missing tracks/albums/artists/
+    // playlists (e.g. left behind by deletions while FK enforcement was off).
+    // Returns "<table>:<key>" for each removed row. (STO-4)
+    std::vector<std::string> pruned;
+    if (!impl_->db) return pruned;
+    struct PruneRule { const char* label; const char* select_sql; const char* delete_sql; };
+    const PruneRule rules[] = {
+        {"lyrics",
+         "SELECT track_id FROM lyrics WHERE track_id NOT IN (SELECT id FROM tracks);",
+         "DELETE FROM lyrics WHERE track_id NOT IN (SELECT id FROM tracks);"},
+        {"track_genres",
+         "SELECT track_id FROM track_genres WHERE track_id NOT IN (SELECT id FROM tracks);",
+         "DELETE FROM track_genres WHERE track_id NOT IN (SELECT id FROM tracks);"},
+        {"playlist_tracks",
+         "SELECT playlist_id || ':' || track_id FROM playlist_tracks"
+         " WHERE track_id NOT IN (SELECT id FROM tracks)"
+         " OR playlist_id NOT IN (SELECT id FROM playlists);",
+         "DELETE FROM playlist_tracks"
+         " WHERE track_id NOT IN (SELECT id FROM tracks)"
+         " OR playlist_id NOT IN (SELECT id FROM playlists);"},
+        {"album_tracks",
+         "SELECT album_id || ':' || track_id FROM album_tracks"
+         " WHERE track_id NOT IN (SELECT id FROM tracks)"
+         " OR album_id NOT IN (SELECT id FROM albums);",
+         "DELETE FROM album_tracks"
+         " WHERE track_id NOT IN (SELECT id FROM tracks)"
+         " OR album_id NOT IN (SELECT id FROM albums);"},
+        {"artist_albums",
+         "SELECT artist_id || ':' || album_id FROM artist_albums"
+         " WHERE artist_id NOT IN (SELECT id FROM artists)"
+         " OR album_id NOT IN (SELECT id FROM albums);",
+         "DELETE FROM artist_albums"
+         " WHERE artist_id NOT IN (SELECT id FROM artists)"
+         " OR album_id NOT IN (SELECT id FROM albums);"},
+        // STO-4 (remaining): drop album/artist rows orphaned by the link
+        // cleanup above. Albums first: deleting an album cascades its
+        // artist_albums rows, which may leave its artist unreferenced.
+        // An artist survives while any artist_albums row or any track
+        // (artist or album_artist, matched by name) still references it.
+        {"albums",
+         "SELECT id FROM albums"
+         " WHERE NOT EXISTS (SELECT 1 FROM album_tracks at"
+         " WHERE at.album_id = albums.id);",
+         "DELETE FROM albums"
+         " WHERE NOT EXISTS (SELECT 1 FROM album_tracks at"
+         " WHERE at.album_id = albums.id);"},
+        {"artists",
+         "SELECT id FROM artists a"
+         " WHERE NOT EXISTS (SELECT 1 FROM artist_albums aa"
+         " WHERE aa.artist_id = a.id)"
+         " AND NOT EXISTS (SELECT 1 FROM tracks t"
+         " WHERE t.artist = a.name OR t.album_artist = a.name);",
+         "DELETE FROM artists"
+         " WHERE NOT EXISTS (SELECT 1 FROM artist_albums aa"
+         " WHERE aa.artist_id = artists.id)"
+         " AND NOT EXISTS (SELECT 1 FROM tracks t"
+         " WHERE t.artist = artists.name OR t.album_artist = artists.name);"},
+    };
+    sqlite3_exec(impl_->db, "BEGIN;", nullptr, nullptr, nullptr);
+    for (const auto& rule : rules) {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(impl_->db, rule.select_sql, -1, &stmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                pruned.push_back(std::string(rule.label) + ":" + column_text(stmt, 0));
+            }
+            sqlite3_finalize(stmt);
+        }
+        char* error = nullptr;
+        if (sqlite3_exec(impl_->db, rule.delete_sql, nullptr, nullptr, &error) != SQLITE_OK) {
+            std::cerr << "prune_orphaned_entities: " << rule.label << " failed: "
+                      << (error ? error : "unknown") << std::endl;
+            sqlite3_free(error);
+        }
+    }
+    sqlite3_exec(impl_->db, "COMMIT;", nullptr, nullptr, nullptr);
+    return pruned;
+}
+
 // --- Missing methods for BackendController compatibility ---
 
 bool StorageManager::add_track(const Track& track) {
     return insert_track(track);
 }
 
+// Declared in manager.hpp but previously unimplemented, which kept
+// tests/test_storage.cpp disabled; implementing it lets the storage
+// suite (incl. STO-2 genre-DAG tests) register in CTest.
+bool StorageManager::update_track(const Track& track) {
+    if (track.id.empty() || get_track(track.id).id.empty()) return false;
+    return insert_track(track);
+}
+
 bool StorageManager::add_library_root(const std::string& path) {
+    if (path.empty()) return false;
     // Store library root in preferences
     std::string key = "library_root_" + path;
     return set_preference(key, path);

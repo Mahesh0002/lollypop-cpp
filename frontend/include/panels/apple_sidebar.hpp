@@ -2,9 +2,10 @@
  * Apple-style source-list sidebar.
  *
  * This is a new implementation kept separate from LeftSidebar. There is no
- * compact mode. The panel fills the full height of the main grid row and is a
- * 1x1 back control above a 9x2 navigation grid: column 0 is an outline icon,
- * column 1 is the page label.
+ * compact mode. The panel fills the full height of the main grid row: a 1x1
+ * back control above a 9x2 navigation grid (column 0 is an outline icon,
+ * column 1 is the page label), with the Appearance control pinned to the
+ * bottom of the panel.
  */
 
 #pragma once
@@ -44,6 +45,7 @@ private:
     MainWindow* main_window_ = nullptr;
     GtkWidget* root_ = nullptr;
     GtkWidget* grid_ = nullptr;
+    GtkWidget* bottom_ = nullptr;
     GtkWidget* back_button_ = nullptr;
     GtkWidget* appearance_button_ = nullptr;
     GtkWidget* accent_hex_label_ = nullptr;
@@ -53,7 +55,7 @@ private:
 
     void setup_ui();
     void create_rows();
-    void create_appearance_row(int row);
+    void create_appearance_row();
     void refresh_accent_swatches();
     void update_active_state();
 

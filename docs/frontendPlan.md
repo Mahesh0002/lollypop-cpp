@@ -697,7 +697,7 @@ Do not create thousands of permanent row widgets.
 
 ## 5.8 Favourite Albums
 
-Use the same AlbumCard component as the Albums page.
+Use the same AppleAlbumTile grid and page header as the Albums page.
 
 Only display albums marked as favourites.
 

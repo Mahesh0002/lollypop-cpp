@@ -240,10 +240,16 @@ void HomePage::refresh_track_section(SectionData* data) {
 
     auto tracks = data->fetcher();
 
+    // Capture the displayed order so a click seeds the queue with this track
+    // and every track below it.
+    data->track_ids.clear();
+    data->track_ids.reserve(tracks.size());
     for (size_t i = 0; i < tracks.size(); ++i) {
+        data->track_ids.push_back(tracks[i].id);
         auto row = std::make_unique<TrackRow>(main_window_, tracks[i],
                                               static_cast<int>(i + 1));
-        row->set_play_callback(data->play_cb);
+        row->set_play_callback(
+            [this, data, i](const Track&) { on_track_played(data, i); });
         row->set_like_callback(data->like_cb);
 
         GtkWidget* w = row->get_widget();
@@ -274,10 +280,11 @@ void HomePage::refresh_album_section(AlbumSectionData* data) {
     }
 }
 
-void HomePage::on_track_played(const Track& track) {
+void HomePage::on_track_played(SectionData* data, size_t index) {
+    if (!data || data->track_ids.empty()) return;
     if (auto* backend = main_window_->get_backend()) {
         if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
-            player->play_track(track.id);
+            player->play_tracks(data->track_ids, index);
         }
     }
 }

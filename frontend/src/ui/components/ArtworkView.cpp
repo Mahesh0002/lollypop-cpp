@@ -9,6 +9,7 @@
 #include "data/ThumbnailGenerator.hpp"
 
 #include <gtk/gtk.h>
+#include <gobject/gsignal.h>
 #include <glib.h>
 #include <algorithm>
 #include <iostream>
@@ -45,7 +46,8 @@ ArtworkView::ArtworkView()
     gtk_widget_add_css_class(widget_.get(), "artwork-view");
     gtk_widget_set_overflow(widget_.get(), GTK_OVERFLOW_HIDDEN);
     gtk_widget_set_visible(widget_.get(), TRUE);
-    g_signal_connect(widget_.get(), "map", G_CALLBACK(on_map), this);
+    map_handler_id_ =
+        g_signal_connect(widget_.get(), "map", G_CALLBACK(on_map), this);
 
     // The main child is an invisible sizer. As an overlay child, the picture's
     // natural size would otherwise inflate the tile.
@@ -82,6 +84,12 @@ ArtworkView::ArtworkView()
 }
 
 ArtworkView::~ArtworkView() {
+    // FE-2: the widget may outlive this view (parents hold refs), so detach
+    // the map handler instead of letting it fire into a destroyed object.
+    if (map_handler_id_ != 0 && widget_) {
+        g_signal_handler_disconnect(widget_.get(), map_handler_id_);
+        map_handler_id_ = 0;
+    }
     // Invalidate queued callbacks before releasing widget/task references.
     if (alive_) *alive_ = false;
     pending_path_.clear();
@@ -145,6 +153,8 @@ void ArtworkView::start_pending_load() {
                 has_artwork_ = true;
                 update_visibility();
             }
+            // lookup() handed us an owned ref; the picture refs its own copy.
+            if (hit->texture) g_object_unref(hit->texture);
             return;
         }
 

@@ -7,6 +7,7 @@
 #include "ui/components/LyricRow.hpp"
 
 #include <gtk/gtk.h>
+#include <gobject/gsignal.h>
 #include <graphene.h>
 #include <algorithm>
 #include <cmath>
@@ -116,7 +117,9 @@ void SyncedLyricsView::create_widget() {
 
     GtkAdjustment* vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroller_));
     if (vadj) {
-        g_signal_connect(vadj, "value-changed", G_CALLBACK(on_vadjustment_changed), this);
+        vadj_ = vadj;
+        vadj_handler_id_ = g_signal_connect(
+            vadj, "value-changed", G_CALLBACK(on_vadjustment_changed), this);
     }
 
     widget_owner_.reset(widget_);
@@ -131,6 +134,13 @@ SyncedLyricsView::SyncedLyricsView(SeekCallback on_seek, bool fullscreen,
 }
 
 SyncedLyricsView::~SyncedLyricsView() {
+    // FE-2: disconnect the vadj handler too; the adjustment is owned by the
+    // scroller inside widget_, which is still alive at this point.
+    if (vadj_ && vadj_handler_id_ != 0) {
+        g_signal_handler_disconnect(vadj_, vadj_handler_id_);
+        vadj_handler_id_ = 0;
+        vadj_ = nullptr;
+    }
     // The widget can outlive this object (parents keep their own ref), so the
     // tick callback must be detached explicitly.
     if (widget_ && tick_id_) {

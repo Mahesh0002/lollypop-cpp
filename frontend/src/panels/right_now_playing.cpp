@@ -166,10 +166,14 @@ RightNowPlaying::RightNowPlaying(MainWindow* main_window,
       queue_undo_label_(nullptr),
       queue_undo_button_(nullptr) {
     setup_ui();
-    gtk_widget_add_tick_callback(main_box_, on_allocation_tick, this, nullptr);
+    tick_callback_id_ = gtk_widget_add_tick_callback(main_box_, on_allocation_tick, this, nullptr);
 }
 
 RightNowPlaying::~RightNowPlaying() {
+    if (tick_callback_id_ && main_box_) {
+        gtk_widget_remove_tick_callback(main_box_, tick_callback_id_);
+        tick_callback_id_ = 0;
+    }
     for (guint source_id : deferred_queue_actions_) {
         g_source_remove(source_id);
     }

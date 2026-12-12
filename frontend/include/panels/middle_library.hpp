@@ -31,6 +31,8 @@ public:
     GtkWidget* get_widget() const { return overlay_; }
 
     void set_active_page(const std::string& page_id);
+    // Walk the navigation history. Returns false when there is nowhere to go.
+    bool go_back();
     void register_page(std::unique_ptr<LibraryPage> page);
     // Rebuild the currently visible page from the library service. Called
     // after a background scan or file-watcher change.
@@ -43,6 +45,7 @@ public:
     // Detail page navigation
     void open_album_detail(const std::string& album_id);
     void open_artist_detail(const std::string& artist_id);
+    void open_genre_detail(const std::string& genre);
     void show_genre(const std::string& genre);
 
     // Callback for page changes (used to sync sidebar)

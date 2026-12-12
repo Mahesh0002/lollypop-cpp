@@ -72,6 +72,7 @@ private:
     ILibraryService* library_service_;
     std::string current_artist_id_;
     Artist current_artist_;
+    std::vector<std::string> current_track_ids_;
     std::vector<std::unique_ptr<TrackRow>> track_rows_;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     uint64_t info_generation_ = 0;
@@ -88,7 +89,7 @@ private:
     std::string library_biography(const std::vector<Track>& tracks,
                                   const std::vector<Album>& albums,
                                   const std::vector<std::string>& genres) const;
-    void on_track_played(const Track& track);
+    void on_track_played(const Track& track, size_t index);
     void on_track_liked(const Track& track, bool liked);
     void on_play_artist();
     void on_shuffle_artist();

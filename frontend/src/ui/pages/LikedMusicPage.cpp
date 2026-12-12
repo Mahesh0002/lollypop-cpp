@@ -296,7 +296,7 @@ void LikedMusicPage::populate(const std::vector<Track>& tracks) {
         auto row = std::make_unique<TrackRow>(main_window_, tracks[i],
                                               static_cast<int>(i + 1));
         row->set_play_callback(
-            [this](const Track& t) { on_track_played(t); });
+            [this, i](const Track& t) { on_track_played(t, i); });
         row->set_like_callback(
             [this](const Track& t, bool liked) { on_track_liked(t, liked); });
         row->set_liked(true);
@@ -308,10 +308,11 @@ void LikedMusicPage::populate(const std::vector<Track>& tracks) {
     }
 }
 
-void LikedMusicPage::on_track_played(const Track& track) {
+void LikedMusicPage::on_track_played(const Track& /*track*/, size_t index) {
+    if (current_track_ids_.empty()) return;
     if (auto* backend = main_window_->get_backend()) {
         if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
-            player->play_track(track.id);
+            player->play_tracks(current_track_ids_, index);
         }
     }
 }

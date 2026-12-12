@@ -593,7 +593,8 @@ listboxrow:selected {
 /* Large page header shared by Albums, Artists, and Favourite Albums. */
 .albums-page-header,
 .artists-page-header,
-.favourite-albums-page-header {
+.favourite-albums-page-header,
+.genres-page-header {
     margin: 24px 24px 20px 24px;
 }
 
@@ -908,7 +909,8 @@ listboxrow:selected {
 
 /* Album detail: actions live beside the artwork, songs fill the width below. */
 .album-detail-page,
-.artist-detail-page {
+.artist-detail-page,
+.genre-detail-page {
     /* One surface for the whole page: no washed-out band behind the songs. */
     background-color: var(--surface-app);
     background-image: none;
@@ -2068,7 +2070,8 @@ scrollbar button {
 /* Grid pages with a large header only need side padding on the grid. */
 .artists-grid,
 .albums-grid,
-.favourite-albums-grid {
+.favourite-albums-grid,
+.genres-grid {
     background-color: transparent;
     padding: 0 20px 24px 20px;
     min-width: 0;
@@ -2082,27 +2085,17 @@ scrollbar button {
 .search-results-list,
 .home-track-list,
 .album-detail-track-list,
-.artist-detail-track-list,
-.genres-list {
+.artist-detail-track-list {
     background-color: transparent;
     min-width: 0;
     min-height: 0;
 }
 
-.genres-list row {
-    border-radius: var(--radius-sm);
-    margin: 2px 12px;
-    transition: background-color var(--motion-base) var(--ease-out);
-}
-
-.genres-list row:hover {
-    background-color: var(--bg-hover);
-}
-
 /* Detail pages own a single background; the content box must stay transparent
  * so the music list never introduces a second surface. */
 .album-detail-content,
-.artist-detail-content {
+.artist-detail-content,
+.genre-detail-content {
     background-color: transparent;
     background-image: none;
     min-width: 0;
@@ -2137,18 +2130,7 @@ scrollbar button {
 }
 
 .songs-columns {
-    min-height: 0;
-}
-
-.songs-columns > button,
-.songs-columns > button:hover,
-.songs-columns > button:active {
-    min-width: 0;
-    min-height: 32px;
-    padding: 0;
-    border: none;
-    border-radius: 0;
-    background-color: transparent;
+    min-height: 24px;
 }
 
 .songs-column-header {
@@ -2156,6 +2138,12 @@ scrollbar button {
     font-size: var(--font-ui-small);
     font-weight: var(--font-weight-semibold);
     letter-spacing: 0.5px;
+}
+
+.songs-column-header:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+    border-radius: 4px;
 }
 
 .songs-genre-filter {
@@ -2173,8 +2161,32 @@ scrollbar button {
     color: var(--text-primary);
 }
 
+.songs-column-menu {
+    min-width: 35px;
+    min-height: 35px;
+    padding: 0;
+    border-radius: var(--radius-control);
+    background-color: var(--glass-thin-bg);
+    border: 1px solid var(--glass-thin-border);
+    color: var(--text-secondary);
+}
+
+.songs-column-menu:hover {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.songs-column-menu-title {
+    color: var(--text-tertiary);
+    font-size: var(--font-ui-small);
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: 0.5px;
+    margin-bottom: 4px;
+}
+
 /* Track row details. Press/selected states only: no hover feedback. */
-.track-row-duration {
+.track-row-duration,
+.track-row-play-count {
     color: var(--text-tertiary);
     font-size: var(--font-subhead);
     font-weight: var(--font-weight-regular);

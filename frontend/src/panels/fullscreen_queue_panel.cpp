@@ -266,18 +266,34 @@ void FullscreenQueuePanel::scroll_to_current() {
     for (GtkWidget* child = gtk_widget_get_first_child(queue_view_); child; child = gtk_widget_get_next_sibling(child)) {
         if (!gtk_widget_has_css_class(child, "fullscreen-queue-current")) continue;
         GtkWidget* row = child;
+        // FE-5: keep the widgets alive (refs released by the destroy
+        // notify) and do nothing once the panel is gone.
+        struct ScrollPayload {
+            std::shared_ptr<bool> alive;
+            GtkScrolledWindow* sw;
+            GtkWidget* rw;
+        };
+        auto* payload = new ScrollPayload{
+            alive_, GTK_SCROLLED_WINDOW(scroller_), row};
+        g_object_ref(payload->sw);
+        g_object_ref(payload->rw);
         g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, [](gpointer data) -> gboolean {
-            auto* pair = static_cast<std::pair<GtkScrolledWindow*, GtkWidget*>*>(data);
-            GtkScrolledWindow* sw = pair->first; GtkWidget* rw = pair->second;
-            if (sw && rw) {
+            auto* p = static_cast<ScrollPayload*>(data);
+            if (p->alive && *p->alive && p->sw && p->rw &&
+                GTK_IS_WIDGET(p->sw) && GTK_IS_WIDGET(p->rw)) {
                 graphene_rect_t b;
-                if (gtk_widget_compute_bounds(rw, GTK_WIDGET(sw), &b)) {
-                    GtkAdjustment* adj = gtk_scrolled_window_get_vadjustment(sw);
+                if (gtk_widget_compute_bounds(p->rw, GTK_WIDGET(p->sw), &b)) {
+                    GtkAdjustment* adj = gtk_scrolled_window_get_vadjustment(p->sw);
                     gtk_adjustment_set_value(adj, std::max(0.0, static_cast<double>(b.origin.y) - 60.0));
                 }
             }
-            delete pair; return G_SOURCE_REMOVE;
-        }, new std::pair<GtkScrolledWindow*, GtkWidget*>(GTK_SCROLLED_WINDOW(scroller_), row), nullptr);
+            return G_SOURCE_REMOVE;
+        }, payload, [](gpointer data) {
+            auto* p = static_cast<ScrollPayload*>(data);
+            if (p->sw) g_object_unref(p->sw);
+            if (p->rw) g_object_unref(p->rw);
+            delete p;
+        });
         break;
     }
 }

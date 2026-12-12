@@ -43,6 +43,8 @@ private:
     GtkWidget* list_box_ = nullptr;
     GtkWidget* heading_ = nullptr;
     GtkWidget* message_label_ = nullptr;
+    GtkAdjustment* vadj_ = nullptr;  // FE-2: owner of vadj_handler_id_
+    gulong vadj_handler_id_ = 0;
     GtkWidget* head_spacer_ = nullptr;
     GtkWidget* tail_spacer_ = nullptr;
 

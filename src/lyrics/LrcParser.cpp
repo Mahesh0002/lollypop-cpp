@@ -90,7 +90,9 @@ std::pair<std::string, std::vector<LyricWord>> LrcParser::split_words(const std:
     for (const auto& part : parts) plain += part;
 
     // Trim leading whitespace and adjust word positions
-    size_t leading = plain.length() - plain.find_first_not_of(" \t");
+    const size_t first = plain.find_first_not_of(" \t");
+    if (first == std::string::npos) return {"", {}};
+    const size_t leading = first;
     if (leading > 0 && !words.empty()) {
         plain = plain.substr(leading);
         std::vector<LyricWord> adjusted;

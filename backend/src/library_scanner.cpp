@@ -32,6 +32,7 @@
 #include <mutex>
 #include <random>
 #include <sstream>
+#include <set>
 #include <unordered_map>
 #include <sys/stat.h>
 
@@ -388,6 +389,9 @@ struct LibraryScanner::Impl {
         bool has_track = false;
         Track track;
     };
+    // Canonical (dev, ino) of directories already entered this scan, so a
+    // symlink/bind-mount cycle cannot recurse forever (SCN-3).
+    std::set<std::pair<dev_t, ino_t>> visited_dirs_;
     std::unordered_map<std::string, FileMeta> scan_cache_;
     std::string cache_path_;
     std::mutex cache_mutex_;
@@ -605,6 +609,13 @@ struct LibraryScanner::Impl {
 
     void scan_recursive(const std::filesystem::path& path) {
         if (cancelled.load()) return;
+        {
+            struct stat st {};
+            if (::stat(path.c_str(), &st) == 0 &&
+                !visited_dirs_.insert({st.st_dev, st.st_ino}).second) {
+                return;  // cycle: this directory was already scanned
+            }
+        }
         try {
             std::error_code ec;
             std::filesystem::directory_iterator it(path, ec);
@@ -624,7 +635,12 @@ struct LibraryScanner::Impl {
                 std::error_code status_ec;
                 bool is_dir = it->is_directory(status_ec);
                 if (status_ec || is_dir) {
-                    if (is_dir) scan_recursive(it->path());
+                    // Skip symlinked directories, matching the file
+                    // watcher; the visited-set above is a backstop (SCN-3).
+                    if (is_dir &&
+                        !std::filesystem::is_symlink(it->path(), status_ec)) {
+                        scan_recursive(it->path());
+                    }
                     continue;
                 }
 
@@ -828,6 +844,7 @@ void LibraryScanner::scan_directory(const std::string& path, bool recursive) {
     impl_->progress = ScanProgress{};
     impl_->cancelled = false;
     impl_->reset_progress_state();
+    impl_->visited_dirs_.clear();
     // Load incremental scan cache before scanning.
     impl_->load_cache();
     if (recursive) {

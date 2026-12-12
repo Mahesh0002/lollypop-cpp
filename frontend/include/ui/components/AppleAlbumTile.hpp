@@ -98,6 +98,7 @@ private:
     Album album_;
     int tile_width_ = kDefaultTileSize;
     int tile_height_ = kDefaultTileSize;
+    int base_size_ = kDefaultTileSize;
     bool show_favorite_ = false;
     bool reveal_scrim_on_hover_ = false;
     bool pointer_inside_ = false;
@@ -108,6 +109,10 @@ private:
     bool artwork_visible_ = true;
     std::string artwork_path_applied_;
     guint fit_tick_id_ = 0;
+    // FE-1: guards the deferred clear_favorite_press idle against a
+    // destroyed tile; the source id is removed in the destructor.
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+    guint favorite_press_idle_id_ = 0;
 
     PlayCallback play_cb_;
     ClickCallback click_cb_;

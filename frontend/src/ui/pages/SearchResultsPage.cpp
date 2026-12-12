@@ -43,6 +43,10 @@ SearchResultsPage::SearchResultsPage(MainWindow* main_window,
 
 SearchResultsPage::~SearchResultsPage() {
     *alive_ = false;
+    // FE-4: wait out any in-flight detached search (it holds g_search_mutex
+    // while calling library_service_) so the service cannot be torn down
+    // underneath it; later starts observe *alive_ == false and bail out.
+    std::lock_guard<std::mutex> lock(g_search_mutex);
 }
 
 void SearchResultsPage::setup_ui() {
@@ -152,6 +156,7 @@ void SearchResultsPage::search(const std::string& query, uint64_t generation) {
     current_generation_ = generation;
     clear_rows();
     remaining_tracks_.clear();
+    result_track_ids_.clear();
     loaded_count_ = 0;
     total_count_ = 0;
 
@@ -185,6 +190,7 @@ void SearchResultsPage::search(const std::string& query, uint64_t generation) {
         std::vector<Track> tracks;
         {
             std::lock_guard<std::mutex> lock(g_search_mutex);
+            if (!alive || !*alive) return;  // FE-4: page/service torn down
             tracks = service->search_tracks(query);
         }
 
@@ -214,6 +220,12 @@ void SearchResultsPage::apply_search_results(uint64_t generation,
         return;
     }
 
+    // Keep the full result order, including pages not loaded yet, so any row
+    // click seeds the queue with the rest of the search results.
+    result_track_ids_.clear();
+    result_track_ids_.reserve(tracks.size());
+    for (const auto& track : tracks) result_track_ids_.push_back(track.id);
+
     size_t first = std::min(PAGE_SIZE, tracks.size());
     std::vector<Track> page(tracks.begin(), tracks.begin() + first);
     remaining_tracks_.assign(tracks.begin() + first, tracks.end());
@@ -226,9 +238,11 @@ void SearchResultsPage::append_tracks(std::vector<Track>&& tracks) {
     set_content(list_box_.get());
 
     for (size_t i = 0; i < tracks.size(); ++i) {
+        const size_t index = loaded_count_ + i;
         auto row = std::make_unique<TrackRow>(
-            main_window_, tracks[i], static_cast<int>(loaded_count_ + i + 1));
-        row->set_play_callback([this](const Track& t) { on_track_played(t); });
+            main_window_, tracks[i], static_cast<int>(index + 1));
+        row->set_play_callback(
+            [this, index](const Track& t) { on_track_played(t, index); });
         row->set_like_callback(
             [this](const Track& t, bool liked) { on_track_liked(t, liked); });
 
@@ -275,10 +289,11 @@ void SearchResultsPage::handle_scroll(GtkAdjustment* adjustment) {
     }
 }
 
-void SearchResultsPage::on_track_played(const Track& track) {
+void SearchResultsPage::on_track_played(const Track& /*track*/, size_t index) {
+    if (result_track_ids_.empty()) return;
     if (auto* backend = main_window_->get_backend()) {
         if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
-            player->play_track(track.id);
+            player->play_tracks(result_track_ids_, index);
         }
     }
 }

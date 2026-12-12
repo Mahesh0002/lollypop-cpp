@@ -186,13 +186,13 @@ bool LyricsManager::load_from_storage(const std::string& track_id,
                                        Lyrics& out) const {
     if (!storage_) return false;
     auto opt = storage_->get_lyrics(track_id);
-    if (!opt) return false;
+    if (!opt || opt->text.empty()) return false;
     out = *opt;
     return true;
 }
 
 bool LyricsManager::persist_to_storage(const Lyrics& lyrics) const {
-    if (!storage_) return false;
+    if (!storage_ || lyrics.text.empty()) return false;
     return storage_->set_lyrics(lyrics.track_id, lyrics.text, lyrics.synced,
                                 lyrics.source);
 }
@@ -247,9 +247,14 @@ std::optional<Lyrics> LyricsManager::get_lyrics(const std::string& track_id) {
                 buffer << in.rdbuf();
                 lyrics.text = buffer.str();
             }
-            lyrics.synced = entry.synced;
-            lyrics.source = entry.source;
-            return lyrics;
+            if (lyrics.text.empty()) {
+                // Empty cache entry (failed fetch): treat as a miss so the
+                // request retries instead of serving "" forever.
+            } else {
+                lyrics.synced = entry.synced;
+                lyrics.source = entry.source;
+                return lyrics;
+            }
         }
     }
 
@@ -275,6 +280,8 @@ bool LyricsManager::set_lyrics(const std::string& track_id,
         std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch())
             .count());
+
+    if (text.empty()) return false;
 
     // Persist via StorageManager.
     if (!persist_to_storage(lyrics)) return false;

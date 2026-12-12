@@ -117,15 +117,11 @@ Glib::VariantContainerBase build_metadata(const Track& track,
     }
     // Use entry_id (queue entry identity) when available, otherwise fall back
     // to the database track id.
-    std::string object_path_source =
-        !entry_id.empty() ? entry_id : track.id;
-    if (!object_path_source.empty()) {
+    if (!entry_id.empty() || !track.id.empty()) {
         entries["mpris:trackid"] =
             Glib::Variant<Glib::DBusObjectPathString>::create(
                 Glib::DBusObjectPathString(
-                    !entry_id.empty()
-                        ? ("/org/lollypop/entry/" + entry_id)
-                        : track_object_path(track)));
+                    mpris_track_object_path(track, entry_id)));
     }
     if (!track.artwork_path.empty()) {
         std::string art_url = track.artwork_path;
@@ -149,6 +145,12 @@ Glib::VariantContainerBase build_metadata(const Track& track,
 }
 
 }  // namespace
+
+std::string mpris_track_object_path(const Track& track,
+                                    const std::string& entry_id) {
+    return !entry_id.empty() ? ("/org/lollypop/entry/" + entry_id)
+                             : track_object_path(track);
+}
 
 struct MprisServer::Impl {
     Glib::RefPtr<Gio::DBus::Connection> bus;
@@ -315,12 +317,8 @@ struct MprisServer::Impl {
                 // Ignore SetPosition for a track that is no longer current.
                 // Validate against either the entry_id-based object path or
                 // the track.id-based fallback path.
-                std::string expected_path;
-                if (!entry_id.empty()) {
-                    expected_path = "/org/lollypop/entry/" + entry_id;
-                } else {
-                    expected_path = track_object_path(current_track);
-                }
+                const std::string expected_path =
+                    mpris_track_object_path(current_track, entry_id);
                 if (set_position_cb && !current_track.id.empty() &&
                     track_id.raw() == expected_path) {
                     set_position_cb(track_id.raw(),
@@ -378,7 +376,7 @@ struct MprisServer::Impl {
             } else if (property_name == "Shuffle") {
                 property = Glib::Variant<bool>::create(shuffle);
             } else if (property_name == "Metadata") {
-                property = build_metadata(current_track);
+                property = build_metadata(current_track, entry_id);
             } else if (property_name == "Volume") {
                 property = Glib::Variant<double>::create(volume);
             } else if (property_name == "Position") {

@@ -108,6 +108,7 @@ private:
     GtkWidget* queue_undo_label_;
     GtkWidget* queue_undo_button_;
 
+    guint tick_callback_id_ = 0;
     int panel_width_ = 0;
     int panel_height_ = 0;
     int last_artwork_side_ = 0;

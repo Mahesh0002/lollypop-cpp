@@ -126,66 +126,69 @@ bool CacheManager::get(const std::string& key, CacheManagerEntry& out) {
 bool CacheManager::put(const std::string& key, const std::string& file_path,
                         std::size_t byte_size, int64_t ttl_seconds,
                         bool synced, const std::string& source) {
-    if (byte_size == 0) return false;
+    if (byte_size == 0 || byte_size > byte_budget_) return false;
 
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::pair<std::string, std::string>> evicted;
+    EvictionCallback eviction_cb;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        eviction_cb = eviction_cb_;
 
-    const int64_t now = now_seconds();
+        const int64_t now = now_seconds();
+        // An entry larger than the whole budget can never be cached; checked
+        // before any mutation so replacements also enforce the budget.
+        if (byte_size > byte_budget_) return false;
 
-    // If the entry already exists, replace it.
-    auto it = map_.find(key);
-    if (it != map_.end()) {
-        Node* node = it->second;
-        // Remove old backing file if the path changed.
-        if (node->entry.file_path != file_path &&
-            !node->entry.file_path.empty()) {
-            std::error_code ec;
-            std::filesystem::remove(node->entry.file_path, ec);
+        // If the entry already exists, replace it.
+        auto it = map_.find(key);
+        if (it != map_.end()) {
+            Node* node = it->second;
+            // Remove old backing file if the path changed.
+            if (node->entry.file_path != file_path &&
+                !node->entry.file_path.empty()) {
+                std::error_code ec;
+                std::filesystem::remove(node->entry.file_path, ec);
+            }
+            // Take the node out of the LRU list so it cannot be evicted while we
+            // make room for the new size.
+            byte_used_ -= node->entry.byte_size;
+            detach(node);
+            // Evict other LRU entries to make room for the new size.
+            evicted = evict_to_fit(byte_size);
+            node->entry.file_path = file_path;
+            node->entry.byte_size = byte_size;
+            node->entry.created_at = now;
+            node->entry.accessed_at = now;
+            node->entry.ttl_seconds = ttl_seconds;
+            node->entry.synced = synced;
+            node->entry.source = source;
+            attach_head(node);
+            byte_used_ += byte_size;
+        } else {
+            Node* node = new Node;
+            node->key = key;
+            node->entry.key = key;
+            node->entry.file_path = file_path;
+            node->entry.byte_size = byte_size;
+            node->entry.created_at = now;
+            node->entry.accessed_at = now;
+            node->entry.ttl_seconds = ttl_seconds;
+            node->entry.synced = synced;
+            node->entry.source = source;
+
+            evicted = evict_to_fit(byte_size);
+            byte_used_ += byte_size;
+            attach_head(node);
+            map_[key] = node;
         }
-        // Take the node out of the LRU list so it cannot be evicted while we
-        // make room for the new size.
-        byte_used_ -= node->entry.byte_size;
-        detach(node);
-        // Evict other LRU entries to make room for the new size.
-        auto evicted = evict_to_fit(byte_size);
-        node->entry.file_path = file_path;
-        node->entry.byte_size = byte_size;
-        node->entry.created_at = now;
-        node->entry.accessed_at = now;
-        node->entry.ttl_seconds = ttl_seconds;
-        node->entry.synced = synced;
-        node->entry.source = source;
-        attach_head(node);
-        byte_used_ += byte_size;
-        // Invoke eviction callbacks outside the lock.
+    }
+    // Invoke eviction callbacks outside mutex_ (CACHE-1): a callback that
+    // calls back into the cache must not deadlock on the held lock.
+    if (eviction_cb) {
         for (auto& [evicted_key, evicted_path] : evicted) {
-            if (eviction_cb_) eviction_cb_(evicted_key, evicted_path);
+            eviction_cb(evicted_key, evicted_path);
         }
-        return true;
     }
-
-    // An entry larger than the whole budget can never be cached.
-    if (byte_size > byte_budget_) return false;
-
-    Node* node = new Node;
-    node->key = key;
-    node->entry.key = key;
-    node->entry.file_path = file_path;
-    node->entry.byte_size = byte_size;
-    node->entry.created_at = now;
-    node->entry.accessed_at = now;
-    node->entry.ttl_seconds = ttl_seconds;
-    node->entry.synced = synced;
-    node->entry.source = source;
-
-    byte_used_ += byte_size;
-    auto evicted = evict_to_fit(0);
-    for (auto& [evicted_key, evicted_path] : evicted) {
-        if (eviction_cb_) eviction_cb_(evicted_key, evicted_path);
-    }
-
-    attach_head(node);
-    map_[key] = node;
     return true;
 }
 

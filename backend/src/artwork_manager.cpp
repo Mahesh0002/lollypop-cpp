@@ -111,6 +111,12 @@ bool ArtworkManager::request_artwork(const ArtworkRequest& request,
             }
             queued_keys_.insert(request.key);
         }
+        if (in_flight_.count(request.key) != 0) {
+            // Already extracting: coalesce onto the pending callbacks
+            // instead of pushing a duplicate job (AR-1).
+            pending_callbacks_[request.key].push_back(std::move(cb));
+            return true;
+        }
         // Mark in flight and remember every requester's callback.
         in_flight_.insert(request.key);
         pending_callbacks_[request.key].push_back(std::move(cb));

@@ -16,6 +16,7 @@
 #include "ui/pages/ArtistsPage.hpp"
 #include "ui/pages/PlaylistsPage.hpp"
 #include "ui/pages/GenresPage.hpp"
+#include "ui/pages/GenreDetailPage.hpp"
 #include "ui/pages/SongsPage.hpp"
 #include "ui/pages/FavouriteAlbumsPage.hpp"
 #include "ui/pages/LikedMusicPage.hpp"
@@ -30,7 +31,6 @@
 
 #include <adwaita.h>
 #include <gtk/gtk.h>
-#include <iostream>
 #include <string>
 #include <vector>
 
@@ -286,6 +286,8 @@ void MiddleLibrary::ensure_page(const std::string& page_id) {
         page = std::make_unique<AlbumDetailPage>(main_window_, library_service_);
     } else if (page_id == "artist_detail") {
         page = std::make_unique<ArtistDetailPage>(main_window_, library_service_);
+    } else if (page_id == "genre_detail") {
+        page = std::make_unique<GenreDetailPage>(main_window_, library_service_);
     }
 
     if (!page) return;
@@ -394,6 +396,10 @@ void MiddleLibrary::apply_history_entry(const HistoryEntry& entry,
         if (auto* detail = dynamic_cast<ArtistDetailPage*>(it->second.get())) {
             detail->set_artist(entry.param);
         }
+    } else if (entry.page_id == "genre_detail") {
+        if (auto* detail = dynamic_cast<GenreDetailPage*>(it->second.get())) {
+            detail->set_genre(entry.param);
+        }
     } else if (entry.page_id == "songs") {
         if (auto* songs = dynamic_cast<SongsPage*>(it->second.get())) {
             songs->set_genre_filter(entry.param);
@@ -417,6 +423,15 @@ void MiddleLibrary::apply_history_entry(const HistoryEntry& entry,
 
 void MiddleLibrary::set_active_page(const std::string& page_id) {
     navigate_to_page(page_id, true);
+}
+
+bool MiddleLibrary::go_back() {
+    if (history_.empty() || history_index_ == 0) return false;
+
+    history_[history_index_].scroll_offset = current_scroll();
+    --history_index_;
+    apply_history_entry(history_[history_index_], true);
+    return true;
 }
 
 void MiddleLibrary::update_sticky_header() {
@@ -508,6 +523,16 @@ void MiddleLibrary::open_artist_detail(const std::string& artist_id) {
         }
     }
     navigate_to_page("artist_detail", true, artist_id);
+}
+
+void MiddleLibrary::open_genre_detail(const std::string& genre) {
+    ensure_page("genre_detail");
+    if (auto it = pages_.find("genre_detail"); it != pages_.end()) {
+        if (auto* detail = dynamic_cast<GenreDetailPage*>(it->second.get())) {
+            detail->set_genre(genre);
+        }
+    }
+    navigate_to_page("genre_detail", true, genre);
 }
 
 void MiddleLibrary::show_genre(const std::string& genre) {

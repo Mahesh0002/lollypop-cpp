@@ -139,6 +139,17 @@ const char* loop_state_to_string(int state) {
     return "None";
 }
 
+// Gio::init() must run before the first giomm object is created:
+// Glib::ObjectBase stores its this-pointer under a quark set up by
+// Glib::init(), and creating a Gio::Cancellable before that trips
+// "g_object_set_qdata_full: assertion 'quark > 0' failed" at startup.
+// Gio::init() is idempotent, so calling it here (including from the
+// Impl member initializer below) is safe on repeat calls.
+Glib::RefPtr<Gio::Cancellable> make_cancellable() {
+    Gio::init();
+    return Gio::Cancellable::create();
+}
+
 }  // namespace
 
 struct MprisManager::Impl {
@@ -162,6 +173,17 @@ struct MprisManager::Impl {
     std::vector<std::string> pending_players_;
     uint64_t player_load_generation_{0};
     bool shutting_down_{false};
+    // MPR-1: async Gio callbacks capture a copy of this token and must test
+    // it before touching `this`; the destructor clears it so a late reply
+    // can never dereference a destroyed Impl. cancellable_ is cancelled on
+    // shutdown and recreated on initialize().
+    std::shared_ptr<std::atomic<bool>> alive_ =
+        std::make_shared<std::atomic<bool>>(true);
+    Glib::RefPtr<Gio::Cancellable> cancellable_ = make_cancellable();
+    ~Impl() {
+        alive_->store(false);
+        if (cancellable_) cancellable_->cancel();
+    }
 
     std::string active_name;
     std::string manual_name;
@@ -305,9 +327,11 @@ struct MprisManager::Impl {
             });
         auto props = entry->properties;
         auto cb_self = std::move(cb);
+        auto alive = alive_;
         props->call("Get",
-            sigc::slot<void(const Glib::RefPtr<Gio::AsyncResult>&)>([this, gen, props, cb_self = std::move(cb_self)](
+            sigc::slot<void(const Glib::RefPtr<Gio::AsyncResult>&)>([this, alive, gen, props, cb_self = std::move(cb_self)](
                 const Glib::RefPtr<Gio::AsyncResult>& result) {
+                if (!alive->load() || shutting_down_) return;
                 if (position_poll_generation_.load() != gen) {
                     if (cb_self) cb_self(0.0);
                     return;
@@ -325,7 +349,7 @@ struct MprisManager::Impl {
                     if (cb_self) cb_self(0.0);
                 }
             }),
-            params,
+            cancellable_, params,
             -1);
     }
 
@@ -341,9 +365,11 @@ struct MprisManager::Impl {
                 boxed_value,
             });
         auto props = entry.properties;
+        auto alive = alive_;
         // Fire-and-forget async Set; stale replies are dropped by generation.
         props->call("Set",
-            sigc::slot<void(const Glib::RefPtr<Gio::AsyncResult>&)>([this, gen, props](const Glib::RefPtr<Gio::AsyncResult>& result) {
+            sigc::slot<void(const Glib::RefPtr<Gio::AsyncResult>&)>([this, alive, gen, props](const Glib::RefPtr<Gio::AsyncResult>& result) {
+                if (!alive->load() || shutting_down_) return;
                 if (request_generation_.load() != gen) return;
                 try {
                     props->call_finish(result);
@@ -353,7 +379,7 @@ struct MprisManager::Impl {
                 } catch (...) {
                 }
             }),
-            params,
+            cancellable_, params,
             -1);
     }
 
@@ -368,12 +394,15 @@ struct MprisManager::Impl {
 
         pending_players_.push_back(name);
         const uint64_t gen = player_load_generation_;
-        auto valid = [this, name, gen]() {
-            return !shutting_down_ && bus && gen == player_load_generation_ &&
+        auto alive = alive_;
+        auto valid = [this, alive, name, gen]() {
+            return alive->load() && !shutting_down_ && bus &&
+                   gen == player_load_generation_ &&
                    std::find(wanted_players_.begin(), wanted_players_.end(),
                              name) != wanted_players_.end();
         };
-        auto forget = [this, name]() {
+        auto forget = [this, alive, name]() {
+            if (!alive->load()) return;
             pending_players_.erase(
                 std::remove(pending_players_.begin(), pending_players_.end(),
                             name),
@@ -488,18 +517,18 @@ struct MprisManager::Impl {
 
                 Gio::DBus::Proxy::create(
                     bus, name, kObjectPath, kPropertiesInterface,
-                    ReadySlot(on_properties),
+                    ReadySlot(on_properties), cancellable_,
                     Glib::RefPtr<Gio::DBus::InterfaceInfo>(), flags);
             };
 
             Gio::DBus::Proxy::create(
                 bus, name, kObjectPath, kPlayerInterface, ReadySlot(on_player),
-                Glib::RefPtr<Gio::DBus::InterfaceInfo>(), flags);
+                cancellable_, Glib::RefPtr<Gio::DBus::InterfaceInfo>(), flags);
         };
 
         Gio::DBus::Proxy::create(
             bus, name, kObjectPath, kRootInterface, ReadySlot(on_root),
-            Glib::RefPtr<Gio::DBus::InterfaceInfo>(), flags);
+            cancellable_, Glib::RefPtr<Gio::DBus::InterfaceInfo>(), flags);
     }
 
     void refresh_players() {
@@ -509,9 +538,10 @@ struct MprisManager::Impl {
             Glib::VariantContainerBase::create_tuple(
                 std::vector<Glib::VariantBase>{});
         auto bus_ref = bus;
+        auto alive = alive_;
         bus->call(kBusPath, kBusService, "ListNames", params,
-            sigc::slot<void(const Glib::RefPtr<Gio::AsyncResult>&)>([this, bus_ref](const Glib::RefPtr<Gio::AsyncResult>& result) {
-                if (!bus_ref) return;
+            sigc::slot<void(const Glib::RefPtr<Gio::AsyncResult>&)>([this, alive, bus_ref](const Glib::RefPtr<Gio::AsyncResult>& result) {
+                if (!alive->load() || shutting_down_ || !bus_ref) return;
                 try {
                     auto reply = bus_ref->call_finish(result);
                     auto list = Glib::VariantBase::cast_dynamic<
@@ -767,7 +797,10 @@ struct MprisManager::Impl {
     }
 
     static gboolean position_tick(gpointer data) {
-        static_cast<Impl*>(data)->poll_position();
+        auto* impl = static_cast<Impl*>(data);
+        if (!impl->alive_->load() || impl->shutting_down_)
+            return G_SOURCE_REMOVE;
+        impl->poll_position();
         return G_SOURCE_CONTINUE;
     }
 
@@ -779,8 +812,10 @@ struct MprisManager::Impl {
         uint64_t gen = ++request_generation_;
         Glib::VariantContainerBase params;
         auto player = entry->player;
+        auto alive = alive_;
         player->call(method,
-            sigc::slot<void(const Glib::RefPtr<Gio::AsyncResult>&)>([this, gen, player](const Glib::RefPtr<Gio::AsyncResult>& result) {
+            sigc::slot<void(const Glib::RefPtr<Gio::AsyncResult>&)>([this, alive, gen, player](const Glib::RefPtr<Gio::AsyncResult>& result) {
+                if (!alive->load() || shutting_down_) return;
                 if (request_generation_.load() != gen) return;
                 try {
                     player->call_finish(result);
@@ -790,7 +825,7 @@ struct MprisManager::Impl {
                 } catch (...) {
                 }
             }),
-            params,
+            cancellable_, params,
             -1);
     }
 };
@@ -806,6 +841,12 @@ bool MprisManager::initialize() {
 
     impl_->shutting_down_ = false;
     ++impl_->player_load_generation_;
+    ++impl_->request_generation_;
+    ++impl_->position_poll_generation_;
+    impl_->position_poll_outstanding_.store(false);
+    if (!impl_->cancellable_ || impl_->cancellable_->is_cancelled())
+        impl_->cancellable_ = make_cancellable();
+    if (impl_->alive_) impl_->alive_->store(true);
     impl_->wanted_players_.clear();
     impl_->pending_players_.clear();
 
@@ -837,6 +878,10 @@ bool MprisManager::initialize() {
 void MprisManager::shutdown() {
     impl_->shutting_down_ = true;
     ++impl_->player_load_generation_;
+    ++impl_->request_generation_;
+    ++impl_->position_poll_generation_;
+    impl_->position_poll_outstanding_.store(false);
+    if (impl_->cancellable_) impl_->cancellable_->cancel();
     impl_->wanted_players_.clear();
     impl_->pending_players_.clear();
 

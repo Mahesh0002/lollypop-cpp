@@ -56,7 +56,8 @@ public:
     bool initialize(const std::string& cache_dir, size_t max_memory_bytes = 64ull * 1024 * 1024);
 
     /// Look up artwork for a track/album/artist key at the given bucket.
-    /// Returns texture (ref-counted, caller should not unref) and file path.
+    /// The returned entry holds an owned GObject ref on its texture (taken
+    /// under the cache mutex); the caller must g_object_unref() it when done.
     std::optional<CacheEntry> lookup(const std::string& key, int bucket);
 
     /// Store artwork in the cache. Takes ownership of texture_ref (ref it once).

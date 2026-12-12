@@ -725,11 +725,16 @@ void ArtistDetailPage::populate_tracks(const std::vector<Track>& tracks) {
     options.show_track_number = true;
     options.show_album = true;
 
+    // Capture the displayed order so a click seeds the queue with this track
+    // and every track below it.
+    current_track_ids_.clear();
+    current_track_ids_.reserve(tracks.size());
     for (size_t i = 0; i < tracks.size(); ++i) {
+        current_track_ids_.push_back(tracks[i].id);
         auto row = std::make_unique<TrackRow>(main_window_, tracks[i],
                                               static_cast<int>(i + 1), options);
         row->set_play_callback(
-            [this](const Track& t) { on_track_played(t); });
+            [this, i](const Track& t) { on_track_played(t, i); });
         row->set_like_callback(
             [this](const Track& t, bool liked) { on_track_liked(t, liked); });
 
@@ -739,10 +744,11 @@ void ArtistDetailPage::populate_tracks(const std::vector<Track>& tracks) {
     }
 }
 
-void ArtistDetailPage::on_track_played(const Track& track) {
+void ArtistDetailPage::on_track_played(const Track& /*track*/, size_t index) {
+    if (current_track_ids_.empty()) return;
     if (auto* backend = main_window_ ? main_window_->get_backend() : nullptr) {
         if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
-            player->play_track(track.id);
+            player->play_tracks(current_track_ids_, index);
         }
     }
 }
@@ -754,27 +760,19 @@ void ArtistDetailPage::on_track_liked(const Track& track, bool /*liked*/) {
 }
 
 void ArtistDetailPage::on_play_artist() {
-    if (!library_service_) return;
-    const auto tracks = library_service_->get_tracks_by_artist(
-        current_artist_.name);
-    std::vector<std::string> track_ids;
-    for (const auto& track : tracks) track_ids.push_back(track.id);
-    if (track_ids.empty()) return;
+    if (current_track_ids_.empty()) return;
 
     if (auto* backend = main_window_ ? main_window_->get_backend() : nullptr) {
         if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
-            player->play_tracks(track_ids, 0);
+            player->play_tracks(current_track_ids_, 0);
         }
     }
 }
 
 void ArtistDetailPage::on_shuffle_artist() {
-    if (!library_service_) return;
-    auto tracks = library_service_->get_tracks_by_artist(current_artist_.name);
-    std::vector<std::string> track_ids;
-    for (const auto& track : tracks) track_ids.push_back(track.id);
-    if (track_ids.empty()) return;
+    if (current_track_ids_.empty()) return;
 
+    std::vector<std::string> track_ids = current_track_ids_;
     std::random_device rd;
     std::mt19937 g(rd());
     std::shuffle(track_ids.begin(), track_ids.end(), g);

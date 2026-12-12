@@ -46,10 +46,35 @@ private:
             if (w) g_object_unref(w);
         }
     };
+
+    // Optional table columns; Title is always shown.
+    struct ColumnVisibility {
+        bool artist = true;
+        bool album = true;
+        bool year = false;
+        bool genre = false;
+        bool date_added = true;
+        bool duration = false;
+        bool play_count = true;
+        bool favourite = true;
+    };
+
+    enum class ColumnToggle {
+        Artist,
+        Album,
+        Year,
+        Genre,
+        DateAdded,
+        Duration,
+        PlayCount,
+        Favourite,
+    };
+
     PageStateHost host_;
     std::unique_ptr<GtkWidget, WidgetDeleter> widget_;  // Box (content: header + ListBox)
     std::unique_ptr<GtkWidget, WidgetDeleter> header_box_;  // sticky sort row
     std::unique_ptr<GtkWidget, WidgetDeleter> filter_box_;  // scrolls with list
+    std::unique_ptr<GtkWidget, WidgetDeleter> columns_box_;  // sortable column labels
     std::unique_ptr<GtkWidget, WidgetDeleter> list_box_;
 
     MainWindow* main_window_;
@@ -59,6 +84,7 @@ private:
     std::string sort_column_ = "title";
     bool sort_ascending_ = true;
     std::string genre_filter_;
+    ColumnVisibility visible_columns_;
     GtkWidget* genre_dropdown_ = nullptr;
     guint genre_handler_id_ = 0;
     bool updating_genre_dropdown_ = false;
@@ -74,14 +100,24 @@ private:
 
     void setup_ui();
     void create_header(GtkWidget* main_box);
+    void rebuild_header_columns();
+    void add_column_menu_button(GtkWidget* box);
+    TrackRowOptions row_options() const;
     void reload();
     void load_page(size_t start);
     void append_tracks(std::vector<Track>&& tracks);
+    void sort_by_field(const char* field);
 
     void on_track_played(const Track& track);
     void on_track_liked(const Track& track, bool liked);
 
-    static void on_sort_header_clicked(GtkButton* button, gpointer user_data);
+    static void on_sort_column_clicked(GtkGestureClick* gesture, int n_press,
+                                       double x, double y, gpointer user_data);
+    static gboolean on_sort_column_key(GtkEventControllerKey* controller,
+                                       guint keyval, guint keycode,
+                                       GdkModifierType state,
+                                       gpointer user_data);
+    static void on_column_toggled(GtkCheckButton* check, gpointer user_data);
     static void on_scroll_changed(GtkAdjustment* adjustment, gpointer user_data);
     static void on_genre_changed(GtkDropDown* dropdown, gpointer user_data);
 };

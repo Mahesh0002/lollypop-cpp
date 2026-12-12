@@ -120,6 +120,7 @@ struct AudioEngine::Impl {
     void update_position();
     bool set_gst_state(PlaybackState state);
 
+    void remove_sources();
     bool build_pipeline(const std::string& uri);
     void destroy_pipeline();
     static void on_decodebin_pad_added(GstElement* decodebin, GstPad* pad,
@@ -197,6 +198,17 @@ bool AudioEngine::Impl::set_gst_state(PlaybackState state) {
 // Construction / destruction
 // ---------------------------------------------------------------------------
 
+void AudioEngine::Impl::remove_sources() {
+    if (position_timeout_id) {
+        g_source_remove(position_timeout_id);
+        position_timeout_id = 0;
+    }
+    if (bus_watch_id) {
+        g_source_remove(bus_watch_id);
+        bus_watch_id = 0;
+    }
+}
+
 AudioEngine::AudioEngine() : impl_(std::make_unique<Impl>()) {}
 
 AudioEngine::~AudioEngine() {
@@ -233,17 +245,8 @@ void AudioEngine::shutdown() {
         gst_element_get_state(GST_ELEMENT(impl->pipeline), &state, &pending, 2 * GST_SECOND);
     }
 
-    // Remove the position timer first so no more callbacks fire.
-    if (impl->position_timeout_id) {
-        g_source_remove(impl->position_timeout_id);
-        impl->position_timeout_id = 0;
-    }
-
-    // Remove the bus watch.
-    if (impl->bus_watch_id) {
-        g_source_remove(impl->bus_watch_id);
-        impl->bus_watch_id = 0;
-    }
+    // Remove the position timer and bus watch first so no more callbacks fire.
+    impl->remove_sources();
 
     // Disconnect appsink callbacks before tearing down the pipeline. The
     // visualization handler is connected with the Impl pointer as its data,
@@ -695,6 +698,7 @@ bool AudioEngine::load_track(const std::string& file_path) {
             return false;
         }
         // Bus watch for messages.
+        impl->remove_sources();
         GstBus* bus = gst_pipeline_get_bus(GST_PIPELINE(impl->pipeline));
         impl->bus_watch_id = gst_bus_add_watch(bus, Impl::bus_callback, this);
         gst_object_unref(bus);
@@ -859,6 +863,7 @@ bool AudioEngine::recover_from_error() {
     }
 
     // Re-setup bus watch
+    impl->remove_sources();
     GstBus* bus = gst_pipeline_get_bus(GST_PIPELINE(impl->pipeline));
     impl->bus_watch_id = gst_bus_add_watch(bus, Impl::bus_callback, this);
     gst_object_unref(bus);
@@ -875,8 +880,11 @@ void AudioEngine::seek(double position_seconds) {
     if (!impl || !impl->pipeline) return;
 
     GstState state = GST_STATE_NULL;
-    gst_element_get_state(GST_ELEMENT(impl->pipeline), &state,
-                          nullptr, GST_CLOCK_TIME_NONE);
+    // Non-blocking (0 timeout): never stall the caller waiting for the
+    // pipeline to finish a state change (FE-3).
+    if (gst_element_get_state(GST_ELEMENT(impl->pipeline), &state,
+                              nullptr, 0) == GST_STATE_CHANGE_FAILURE)
+        return;
     if (state != GST_STATE_PAUSED && state != GST_STATE_PLAYING) return;
 
     gint64 duration_ns = 0;
@@ -912,8 +920,11 @@ bool AudioEngine::can_seek() const {
     Impl* impl = impl_.get();
     if (!impl || !impl->pipeline) return false;
     GstState state = GST_STATE_NULL;
-    gst_element_get_state(GST_ELEMENT(impl->pipeline), &state,
-                          nullptr, GST_CLOCK_TIME_NONE);
+    // Non-blocking cached state check; GST_CLOCK_TIME_NONE could stall
+    // the GTK thread called on every position tick (FE-3).
+    if (gst_element_get_state(GST_ELEMENT(impl->pipeline), &state,
+                              nullptr, 0) == GST_STATE_CHANGE_FAILURE)
+        return false;
     if (state != GST_STATE_PAUSED && state != GST_STATE_PLAYING) return false;
     gint64 duration_ns = 0;
     return gst_element_query_duration(GST_ELEMENT(impl->pipeline),

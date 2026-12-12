@@ -57,6 +57,7 @@ private:
         std::function<void(const Track&, bool)> like_cb;
         GtkWidget* list_box = nullptr;
         std::function<void()> view_all_cb;
+        std::vector<std::string> track_ids;
         std::vector<std::unique_ptr<TrackRow>> track_rows;
     };
 
@@ -101,7 +102,7 @@ private:
     void refresh_track_section(SectionData* data);
     void refresh_album_section(AlbumSectionData* data);
 
-    void on_track_played(const Track& track);
+    void on_track_played(SectionData* data, size_t index);
     void on_track_liked(const Track& track, bool liked);
     void on_album_played(const Album& album);
     void on_album_play_toggled(const Album& album);

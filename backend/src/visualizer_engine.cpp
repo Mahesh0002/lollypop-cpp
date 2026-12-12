@@ -173,6 +173,13 @@ struct VisualizerEngine::Impl {
         while (running && alive->load()) {
             auto frame_start = std::chrono::steady_clock::now();
 
+            // When disabled, don't drain the ring buffer and spin on
+            // `continue` below: park briefly instead (VIS-1).
+            if (!enabled.load()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+
             // Fill a frame from the ring buffer. If the ring is empty, yield
             // briefly rather than spinning, then retry.
             std::size_t filled = 0;
@@ -196,7 +203,10 @@ struct VisualizerEngine::Impl {
                 bands = band_count;
                 en = enabled;
             }
-            if (!en) continue;
+            if (!en) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
 
             // Apply Hann window.
             for (std::size_t i = 0; i < kFrameSize; i++) {
@@ -218,6 +228,7 @@ struct VisualizerEngine::Impl {
             std::vector<float> spectrum =
                 band_map(magnitudes, kFrameSize, bands, sample_rate.load());
 
+            std::vector<float> spectrum_snapshot;
             // EMA smoothing using the previous spectrum (guarded by data_mutex).
             // Alpha = 0.6 provides smooth visualization with good responsiveness.
             {
@@ -227,6 +238,7 @@ struct VisualizerEngine::Impl {
                 }
                 previous_spectrum = spectrum;
                 latest_spectrum = spectrum;  // Publish snapshot
+                spectrum_snapshot = latest_spectrum;  // copy under lock (VIS-1)
             }
 
             frame_count.fetch_add(1, std::memory_order_relaxed);
@@ -237,7 +249,7 @@ struct VisualizerEngine::Impl {
                 std::lock_guard<std::mutex> lock(cb_mutex);
                 cb = spectrum_cb;
             }
-            if (cb) cb(latest_spectrum);
+            if (cb) cb(spectrum_snapshot);
 
             // Publish spectrum as a conflated EventBus event so UI consumers
             // receive it on the GTK main context (thread-safe). Conflated
@@ -245,7 +257,7 @@ struct VisualizerEngine::Impl {
             Event event;
             event.type = "spectrum";
             event.event_class = EventClass::Conflated;
-            event.payload = SpectrumFrame{latest_spectrum};
+            event.payload = SpectrumFrame{spectrum_snapshot};
             EventBus::instance().publish_conflated(event.type, event);
 
             // Frame rate limiting: sleep to maintain ~30 FPS

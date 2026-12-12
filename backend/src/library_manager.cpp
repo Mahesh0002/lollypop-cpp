@@ -34,10 +34,31 @@ bool LibraryManager::initialize(StorageManager* storage,
 
     scanner_->set_track_found_with_cache_callback(
         [this](const Track& track, bool from_cache) {
+            // CTL-4: short per-batch transactions around the forwarded
+            // writes, instead of one transaction spanning the whole scan;
+            // SQL errors are propagated via error_cb_.
+            if (storage_ && !batch_transaction_open_) {
+                if (storage_->begin_transaction()) {
+                    batch_transaction_open_ = true;
+                    batch_track_count_ = 0;
+                } else if (error_cb_) {
+                    error_cb_(track.file_path, "begin scan batch failed");
+                }
+            }
             if (track_with_cache_cb_) {
                 track_with_cache_cb_(track, from_cache);
             } else if (track_cb_) {
                 track_cb_(track);
+            }
+            if (batch_transaction_open_ &&
+                ++batch_track_count_ >= kBatchSize) {
+                if (!storage_->commit_transaction()) {
+                    if (error_cb_)
+                        error_cb_(track.file_path, "commit scan batch failed");
+                    storage_->rollback_transaction();
+                }
+                batch_transaction_open_ = false;
+                batch_track_count_ = 0;
             }
         });
     scanner_->set_error_callback([this](const std::string& file,
@@ -202,11 +223,6 @@ void LibraryManager::process_job(const ScanJob& job) {
 
     timing::mark("scan_worker_start");
 
-    // Batch all track writes for this job into a single storage transaction.
-    if (storage_) {
-        storage_->begin_transaction();
-    }
-
     switch (job.type) {
         case ScanJob::Type::Directory: {
             std::cout << "LibraryManager: scanning directory " << job.path
@@ -233,11 +249,18 @@ void LibraryManager::process_job(const ScanJob& job) {
 
     timing::mark("scan_traversal_done");
 
-    if (storage_) {
-        if (cancelled) {
-            storage_->rollback_transaction();
-        } else {
-            storage_->commit_transaction();
+    if (storage_ && batch_transaction_open_) {
+        batch_transaction_open_ = false;
+        batch_track_count_ = 0;
+        const bool ok = cancelled ? storage_->rollback_transaction()
+                                  : storage_->commit_transaction();
+        if (!ok) {
+            std::cerr << "LibraryManager: final scan batch "
+                      << (cancelled ? "rollback" : "commit") << " failed for "
+                      << job.path << std::endl;
+            if (error_cb_)
+                error_cb_(job.path, "scan batch transaction failed");
+            cancelled = true;
         }
     }
 
