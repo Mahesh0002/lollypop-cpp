@@ -29,7 +29,7 @@ namespace design_tokens {
 
 inline constexpr const char* kFontFamilyName = "--font-family";
 inline constexpr const char* kFontFamily =
-    "\"Inter\", \"Noto Sans\", \"Liberation Sans\", sans-serif";
+    "\"Open Runde\", \"Inter\", \"Noto Sans\", \"Liberation Sans\", sans-serif";
 inline constexpr const char* kFontScaleName = "--font-scale";
 
 struct FontToken {
