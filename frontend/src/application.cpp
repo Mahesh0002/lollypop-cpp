@@ -50,6 +50,19 @@ std::size_t load_accent_preset() {
     return index;
 }
 
+int load_palette_variant() {
+    GKeyFile* key_file = g_key_file_new();
+    int v = 0; // default
+    const std::string path = theme_config_path();
+    if (g_key_file_load_from_file(key_file, path.c_str(), G_KEY_FILE_NONE, nullptr)) {
+        v = g_key_file_get_integer(key_file, kThemeConfigGroup, "palette", nullptr);
+    }
+    g_key_file_unref(key_file);
+    if (v < 0) v = 0;
+    if (v > 2) v = 0;
+    return v;
+}
+
 double load_font_scale() {
     GKeyFile* key_file = g_key_file_new();
     double scale = 0.0;
@@ -233,6 +246,14 @@ void Application::on_startup() {
         apply_accent_seed();
     });
     apply_accent_seed();
+    // Load palette
+    {
+        int pv = load_palette_variant();
+        design_tokens::PaletteVariant variant = design_tokens::PaletteVariant::kDefault;
+        if (pv == 1) variant = design_tokens::PaletteVariant::kSilverSlate;
+        else if (pv == 2) variant = design_tokens::PaletteVariant::kMidnight;
+        theme_manager_->set_palette_variant(variant);
+    }
     if (const double font_scale = load_font_scale(); font_scale > 0.0) {
         theme_manager_->set_font_scale(font_scale);
     }

@@ -46,6 +46,10 @@ public:
     void set_dark(bool dark);
     bool is_dark() const { return dark_; }
 
+    /// Palette variant (appearance)
+    void set_palette_variant(design_tokens::PaletteVariant variant);
+    design_tokens::PaletteVariant palette_variant() const { return palette_variant_; }
+
     /// Called after the scheme flips so callers can re-pick scheme-specific
     /// accent seeds. Receives the new dark flag.
     void set_scheme_changed_callback(std::function<void(bool)> callback);
@@ -91,6 +95,7 @@ private:
     double accent_a_ = 1.0;
 
     bool dark_ = true;
+    design_tokens::PaletteVariant palette_variant_ = design_tokens::PaletteVariant::kDefault;
     design_tokens::Tint tint_;
     std::function<void(bool)> scheme_changed_;
     gulong scheme_signal_id_ = 0;

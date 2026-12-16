@@ -6,6 +6,7 @@
 #include "main_window.hpp"
 #include "services/IPlayerService.hpp"
 #include "ui/theme/ThemeManager.hpp"
+#include "ui/theme/design_tokens.hpp"
 #include "util/safe_gtk.hpp"
 
 #include <gtk/gtk.h>
@@ -17,7 +18,7 @@ namespace lollypop {
 
 namespace {
 
-// Font scale persists in the same theme.ini that holds the accent preset
+// Font scale/palette persist in the same theme.ini that holds the accent preset
 // (application.cpp); Application restores it at startup.
 std::string theme_config_path() {
     return std::string(g_get_user_config_dir()) + "/lollypop-cpp/theme.ini";
@@ -31,6 +32,18 @@ void save_font_scale(double scale) {
                               &error);
     g_clear_error(&error);
     g_key_file_set_double(key_file, "appearance", "font_scale", scale);
+    g_key_file_save_to_file(key_file, path.c_str(), nullptr);
+    g_key_file_unref(key_file);
+}
+
+void save_palette_variant(int variant) {
+    const std::string path = theme_config_path();
+    GKeyFile* key_file = g_key_file_new();
+    GError* error = nullptr;
+    g_key_file_load_from_file(key_file, path.c_str(), G_KEY_FILE_KEEP_COMMENTS,
+                              &error);
+    g_clear_error(&error);
+    g_key_file_set_integer(key_file, "appearance", "palette", variant);
     g_key_file_save_to_file(key_file, path.c_str(), nullptr);
     g_key_file_unref(key_file);
 }
@@ -128,6 +141,47 @@ void SettingsPage::setup_ui() {
     gtk_box_append(GTK_BOX(font_row), font_scale_value_);
 
     safe_box_append(GTK_BOX(root_.get()), font_row);
+
+    // Color palette dropdown
+    GtkWidget* palette_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_widget_set_visible(palette_row, TRUE);
+    GtkWidget* palette_label = gtk_label_new("Color palette");
+    gtk_widget_add_css_class(palette_label, "settings-row-label");
+    gtk_widget_set_visible(palette_label, TRUE);
+    gtk_box_append(GTK_BOX(palette_row), palette_label);
+
+    GtkStringList* palette_model = gtk_string_list_new(nullptr);
+    gtk_string_list_append(palette_model, "Deep Slate (Default)");
+    gtk_string_list_append(palette_model, "Silver Slate");
+    gtk_string_list_append(palette_model, "Midnight");
+    GtkWidget* palette_dropdown = gtk_drop_down_new(G_LIST_MODEL(palette_model), nullptr);
+    gtk_widget_add_css_class(palette_dropdown, "settings-output-dropdown");
+    gtk_widget_set_hexpand(palette_dropdown, TRUE);
+    gtk_widget_set_visible(palette_dropdown, TRUE);
+    // set selected from theme
+    if (ThemeManager* theme = main_window_ ? main_window_->get_theme_manager() : nullptr) {
+        int sel = 0;
+        auto pv = theme->palette_variant();
+        if (pv == design_tokens::PaletteVariant::kSilverSlate) sel = 1;
+        else if (pv == design_tokens::PaletteVariant::kMidnight) sel = 2;
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(palette_dropdown), static_cast<guint>(sel));
+    } else {
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(palette_dropdown), 0);
+    }
+    g_signal_connect(palette_dropdown, "notify::selected", G_CALLBACK(+[](GtkDropDown* dd, GParamSpec*, gpointer ud) {
+        auto* self = static_cast<SettingsPage*>(ud);
+        if (!self->main_window_) return;
+        ThemeManager* theme = self->main_window_->get_theme_manager();
+        if (!theme) return;
+        guint sel = gtk_drop_down_get_selected(dd);
+        design_tokens::PaletteVariant pv = design_tokens::PaletteVariant::kDefault;
+        if (sel == 1) pv = design_tokens::PaletteVariant::kSilverSlate;
+        else if (sel == 2) pv = design_tokens::PaletteVariant::kMidnight;
+        theme->set_palette_variant(pv);
+        save_palette_variant(static_cast<int>(pv));
+    }), this);
+    gtk_box_append(GTK_BOX(palette_row), palette_dropdown);
+    safe_box_append(GTK_BOX(root_.get()), palette_row);
 
     // --- Audio output ---
     safe_box_append(GTK_BOX(root_.get()), section_title("Audio output"));

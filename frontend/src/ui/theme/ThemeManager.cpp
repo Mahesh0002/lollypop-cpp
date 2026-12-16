@@ -489,13 +489,19 @@ void ThemeManager::update_css_accent() {
     update_css_overrides();
 }
 
+void ThemeManager::set_palette_variant(design_tokens::PaletteVariant variant) {
+    if (palette_variant_ == variant) return;
+    palette_variant_ = variant;
+    update_css_overrides();
+}
+
 void ThemeManager::update_css_overrides() {
     // One seed produces every accent token. The stylesheet never hardcodes a
     // second purple, and switching schemes re-emits the whole semantic block.
     const design_tokens::Rgb seed{accent_r_, accent_g_, accent_b_};
     (void)accent_a_;
     const std::string css =
-        design_tokens::build_css(font_scale_, seed, dark_, tint_);
+        design_tokens::build_css(font_scale_, seed, dark_, tint_, palette_variant_);
     gtk_css_provider_load_from_string(accent_css_provider_.get(), css.c_str());
 }
 

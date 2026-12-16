@@ -265,12 +265,19 @@ struct NamedColor {
     Rgb value;
 };
 
+enum class PaletteVariant {
+    kDefault,
+    kSilverSlate,
+    kMidnight,
+};
+
 // Surface, text, border, status and scrim tokens. The accent ramp and the
 // white/black opacity ramps are generated separately so each scheme retunes
 // together.
 inline void append_scheme_tokens(std::ostringstream& css, bool dark,
-                                 Rgb accent) {
-    const NamedColor dark_colors[] = {
+                                 Rgb accent, PaletteVariant variant) {
+    // Variant palettes (user-requested Sequoia notch palettes + options)
+    const NamedColor default_dark_colors[] = {
         {"--surface-app", rgb_from_hex("#0B0B10")},
         {"--surface-sidebar", rgb_from_hex("#111118")},
         {"--surface-panel", rgb_from_hex("#16161F")},
@@ -289,7 +296,7 @@ inline void append_scheme_tokens(std::ostringstream& css, bool dark,
         {"--info", rgb_from_hex("#64D2FF")},
         {"--scrim-text", rgb_from_hex("#FFFFFF")},
     };
-    const NamedColor light_colors[] = {
+    const NamedColor default_light_colors[] = {
         {"--surface-app", rgb_from_hex("#F5F5F7")},
         {"--surface-sidebar", rgb_from_hex("#EFEFF2")},
         {"--surface-panel", rgb_from_hex("#FFFFFF")},
@@ -308,12 +315,164 @@ inline void append_scheme_tokens(std::ostringstream& css, bool dark,
         {"--info", rgb_from_hex("#0A84B8")},
         {"--scrim-text", rgb_from_hex("#1D1D1F")},
     };
-    const NamedColor* colors = dark ? dark_colors : light_colors;
-    const std::size_t color_count =
-        sizeof(dark_colors) / sizeof(dark_colors[0]);
-    for (std::size_t i = 0; i < color_count; ++i) {
-        css << "  " << colors[i].name << ": " << hex_from_rgb(colors[i].value)
-            << ";\n";
+    // Deep Slate / requested set (default-ish): bg #1E2632, surface #262F3C, elevated #2C3644, fg #EEF0F3, fg2 #A9B6C8, fg3 #7E8CA0
+    const NamedColor deep_slate_dark_colors[] = {
+        {"--surface-app", rgb_from_hex("#1E2632")},
+        {"--surface-sidebar", rgb_from_hex("#262F3C")},
+        {"--surface-panel", rgb_from_hex("#262F3C")},
+        {"--surface-elevated", rgb_from_hex("#2C3644")},
+        {"--surface-raised", rgb_from_hex("#2C3644")},
+        {"--text-primary", rgb_from_hex("#EEF0F3")},
+        {"--text-secondary", rgb_from_hex("#A9B6C8")},
+        {"--text-tertiary", rgb_from_hex("#7E8CA0")},
+        {"--text-quaternary", rgb_from_hex("#6E7C90")},
+        {"--text-disabled", rgb_from_hex("#5E6C80")},
+        {"--border-subtle", rgb_from_hex("#A9B6C8")},
+        {"--border-strong", rgb_from_hex("#A9B6C8")},
+        {"--success", rgb_from_hex("#30D158")},
+        {"--warning", rgb_from_hex("#FF9F0A")},
+        {"--error", rgb_from_hex("#FF453A")},
+        {"--info", rgb_from_hex("#8FA3BA")},
+        {"--scrim-text", rgb_from_hex("#EEF0F3")},
+    };
+    const NamedColor deep_slate_light_colors[] = {
+        {"--surface-app", rgb_from_hex("#EEF0F3")},
+        {"--surface-sidebar", rgb_from_hex("#E6E9EE")},
+        {"--surface-panel", rgb_from_hex("#FFFFFF")},
+        {"--surface-elevated", rgb_from_hex("#FFFFFF")},
+        {"--surface-raised", rgb_from_hex("#F4F6F8")},
+        {"--text-primary", rgb_from_hex("#1E2632")},
+        {"--text-secondary", rgb_from_hex("#4B5A6D")},
+        {"--text-tertiary", rgb_from_hex("#6B7A8D")},
+        {"--text-quaternary", rgb_from_hex("#8A98A8")},
+        {"--text-disabled", rgb_from_hex("#A0AAB8")},
+        {"--border-subtle", rgb_from_hex("#1E2632")},
+        {"--border-strong", rgb_from_hex("#1E2632")},
+        {"--success", rgb_from_hex("#1E8A32")},
+        {"--warning", rgb_from_hex("#B58900")},
+        {"--error", rgb_from_hex("#D70015")},
+        {"--info", rgb_from_hex("#5F7A90")},
+        {"--scrim-text", rgb_from_hex("#1E2632")},
+    };
+    // Silver Slate: panels #8A94A6 -> #6B7688, text #232B36, secondary rgba(35,43,54,0.78), hairlines rgba(255,255,255,0.35)
+    const NamedColor silver_slate_dark_colors[] = {
+        {"--surface-app", rgb_from_hex("#6B7688")},
+        {"--surface-sidebar", rgb_from_hex("#7A8596")},
+        {"--surface-panel", rgb_from_hex("#8A94A6")},
+        {"--surface-elevated", rgb_from_hex("#8A94A6")},
+        {"--surface-raised", rgb_from_hex("#9AA4B4")},
+        {"--text-primary", rgb_from_hex("#232B36")},
+        {"--text-secondary", rgb_from_hex("#232B36")},
+        {"--text-tertiary", rgb_from_hex("#232B36")},
+        {"--text-quaternary", rgb_from_hex("#232B36")},
+        {"--text-disabled", rgb_from_hex("#232B36")},
+        {"--border-subtle", rgb_from_hex("#FFFFFF")},
+        {"--border-strong", rgb_from_hex("#FFFFFF")},
+        {"--success", rgb_from_hex("#1E8A32")},
+        {"--warning", rgb_from_hex("#B58900")},
+        {"--error", rgb_from_hex("#D70015")},
+        {"--info", rgb_from_hex("#2D4A60")},
+        {"--scrim-text", rgb_from_hex("#232B36")},
+    };
+    const NamedColor silver_slate_light_colors[] = {
+        {"--surface-app", rgb_from_hex("#DDE1E7")},
+        {"--surface-sidebar", rgb_from_hex("#E6E9EE")},
+        {"--surface-panel", rgb_from_hex("#F1F3F6")},
+        {"--surface-elevated", rgb_from_hex("#FFFFFF")},
+        {"--surface-raised", rgb_from_hex("#FFFFFF")},
+        {"--text-primary", rgb_from_hex("#232B36")},
+        {"--text-secondary", rgb_from_hex("#232B36")},
+        {"--text-tertiary", rgb_from_hex("#232B36")},
+        {"--text-quaternary", rgb_from_hex("#232B36")},
+        {"--text-disabled", rgb_from_hex("#232B36")},
+        {"--border-subtle", rgb_from_hex("#232B36")},
+        {"--border-strong", rgb_from_hex("#232B36")},
+        {"--success", rgb_from_hex("#1E8A32")},
+        {"--warning", rgb_from_hex("#B58900")},
+        {"--error", rgb_from_hex("#D70015")},
+        {"--info", rgb_from_hex("#2D4A60")},
+        {"--scrim-text", rgb_from_hex("#232B36")},
+    };
+    // Midnight: near-black blue-ish
+    const NamedColor midnight_dark_colors[] = {
+        {"--surface-app", rgb_from_hex("#07080C")},
+        {"--surface-sidebar", rgb_from_hex("#0C0E14")},
+        {"--surface-panel", rgb_from_hex("#111420")},
+        {"--surface-elevated", rgb_from_hex("#161A28")},
+        {"--surface-raised", rgb_from_hex("#1B2030")},
+        {"--text-primary", rgb_from_hex("#E8EAF0")},
+        {"--text-secondary", rgb_from_hex("#A8B0C0")},
+        {"--text-tertiary", rgb_from_hex("#788098")},
+        {"--text-quaternary", rgb_from_hex("#586070")},
+        {"--text-disabled", rgb_from_hex("#485060")},
+        {"--border-subtle", rgb_from_hex("#222636")},
+        {"--border-strong", rgb_from_hex("#2E3448")},
+        {"--success", rgb_from_hex("#32D74B")},
+        {"--warning", rgb_from_hex("#FFD60A")},
+        {"--error", rgb_from_hex("#FF453A")},
+        {"--info", rgb_from_hex("#64D2FF")},
+        {"--scrim-text", rgb_from_hex("#E8EAF0")},
+    };
+    const NamedColor midnight_light_colors[] = {
+        {"--surface-app", rgb_from_hex("#EEF0F6")},
+        {"--surface-sidebar", rgb_from_hex("#E6E8F0")},
+        {"--surface-panel", rgb_from_hex("#FFFFFF")},
+        {"--surface-elevated", rgb_from_hex("#FFFFFF")},
+        {"--surface-raised", rgb_from_hex("#F4F6FA")},
+        {"--text-primary", rgb_from_hex("#10121A")},
+        {"--text-secondary", rgb_from_hex("#4A5060")},
+        {"--text-tertiary", rgb_from_hex("#6A7080")},
+        {"--text-quaternary", rgb_from_hex("#9098A8")},
+        {"--text-disabled", rgb_from_hex("#B0B8C8")},
+        {"--border-subtle", rgb_from_hex("#D8DAE6")},
+        {"--border-strong", rgb_from_hex("#C4C8D8")},
+        {"--success", rgb_from_hex("#1E8A32")},
+        {"--warning", rgb_from_hex("#B58900")},
+        {"--error", rgb_from_hex("#D70015")},
+        {"--info", rgb_from_hex("#0A84B8")},
+        {"--scrim-text", rgb_from_hex("#10121A")},
+    };
+
+    const NamedColor* colors_arr = nullptr;
+    std::size_t colors_count = 0;
+    if (variant == PaletteVariant::kSilverSlate) {
+        colors_arr = dark ? silver_slate_dark_colors : silver_slate_light_colors;
+        colors_count = sizeof(silver_slate_dark_colors) / sizeof(silver_slate_dark_colors[0]);
+    } else if (variant == PaletteVariant::kMidnight) {
+        colors_arr = dark ? midnight_dark_colors : midnight_light_colors;
+        colors_count = sizeof(midnight_dark_colors) / sizeof(midnight_dark_colors[0]);
+    } else {
+        // Default -> Deep Slate requested as default palette
+        colors_arr = dark ? deep_slate_dark_colors : deep_slate_light_colors;
+        colors_count = sizeof(deep_slate_dark_colors) / sizeof(deep_slate_dark_colors[0]);
+    }
+    for (std::size_t i = 0; i < colors_count; ++i) {
+        css << "  " << colors_arr[i].name << ": " << hex_from_rgb(colors_arr[i].value) << ";\n";
+    }
+    if (variant == PaletteVariant::kDefault) {
+        if (dark) {
+            css << "  --border-subtle: " << rgba_from_rgb(rgb_from_hex("#A9B6C8"), 0.22) << ";\n";
+            css << "  --border-strong: " << rgba_from_rgb(rgb_from_hex("#A9B6C8"), 0.38) << ";\n";
+        } else {
+            css << "  --border-subtle: " << rgba_from_rgb(rgb_from_hex("#1E2632"), 0.10) << ";\n";
+            css << "  --border-strong: " << rgba_from_rgb(rgb_from_hex("#1E2632"), 0.18) << ";\n";
+        }
+    } else if (variant == PaletteVariant::kSilverSlate) {
+        if (dark) {
+            css << "  --text-secondary: " << rgba_from_rgb(rgb_from_hex("#232B36"), 0.78) << ";\n";
+            css << "  --text-tertiary: " << rgba_from_rgb(rgb_from_hex("#232B36"), 0.62) << ";\n";
+            css << "  --text-quaternary: " << rgba_from_rgb(rgb_from_hex("#232B36"), 0.50) << ";\n";
+            css << "  --text-disabled: " << rgba_from_rgb(rgb_from_hex("#232B36"), 0.40) << ";\n";
+            css << "  --border-subtle: " << rgba_from_rgb(rgb_from_hex("#FFFFFF"), 0.35) << ";\n";
+            css << "  --border-strong: " << rgba_from_rgb(rgb_from_hex("#FFFFFF"), 0.35) << ";\n";
+        } else {
+            css << "  --text-secondary: " << rgba_from_rgb(rgb_from_hex("#232B36"), 0.78) << ";\n";
+            css << "  --text-tertiary: " << rgba_from_rgb(rgb_from_hex("#232B36"), 0.62) << ";\n";
+            css << "  --text-quaternary: " << rgba_from_rgb(rgb_from_hex("#232B36"), 0.50) << ";\n";
+            css << "  --text-disabled: " << rgba_from_rgb(rgb_from_hex("#232B36"), 0.40) << ";\n";
+            css << "  --border-subtle: " << rgba_from_rgb(rgb_from_hex("#232B36"), 0.12) << ";\n";
+            css << "  --border-strong: " << rgba_from_rgb(rgb_from_hex("#232B36"), 0.20) << ";\n";
+        }
     }
 
     // Overlay ramp: white alphas in dark mode, black alphas in light mode.
@@ -410,7 +569,7 @@ struct Tint {
 };
 
 inline std::string build_css(double font_scale, Rgb accent_seed, bool dark,
-                             Tint tint = {}) {
+                             Tint tint = {}, PaletteVariant variant = PaletteVariant::kDefault) {
     const AccentRamp accent = derive_accent(accent_seed);
     std::ostringstream css;
     css << ":root {\n";
@@ -461,7 +620,7 @@ inline std::string build_css(double font_scale, Rgb accent_seed, bool dark,
     css << "  " << kDetailActionOnName << ": "
         << hex_from_rgb(action.on) << ";\n";
 
-    append_scheme_tokens(css, dark, accent.color);
+    append_scheme_tokens(css, dark, accent.color, variant);
 
     // Artwork tint (§7). Invalid tint intentionally falls back to the panel
     // surface with no synthetic wash.
