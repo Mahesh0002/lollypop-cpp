@@ -45,15 +45,17 @@ WaveformView::~WaveformView() {
 
 void WaveformView::start_tick() {
     if (tick_id_ != 0) return;
+    if (!widget_ || !gtk_widget_get_realized(widget_.get())) return;
+    if (!gtk_widget_get_visible(widget_.get()) || !gtk_widget_get_mapped(widget_.get())) return;
     tick_id_ = gtk_widget_add_tick_callback(widget_.get(), tick_callback,
                                             this, nullptr);
 }
 
 void WaveformView::stop_tick() {
-    if (tick_id_ != 0) {
+    if (tick_id_ != 0 && widget_) {
         gtk_widget_remove_tick_callback(widget_.get(), tick_id_);
-        tick_id_ = 0;
     }
+    tick_id_ = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -143,7 +145,7 @@ void WaveformView::compute_smoothed_samples() {
 }
 
 // ---------------------------------------------------------------------------
-// Tick callback (frame-clock driven, ~30 FPS cap via GDK)
+// Tick callback (throttled to reduce GPU/CPU load)
 // ---------------------------------------------------------------------------
 
 gboolean WaveformView::tick_callback(GtkWidget* widget, GdkFrameClock* clock,
@@ -153,20 +155,26 @@ gboolean WaveformView::tick_callback(GtkWidget* widget, GdkFrameClock* clock,
     (void)clock;
 
     if (!self->playing_) return G_SOURCE_REMOVE;
+    if (!self->widget_ || !gtk_widget_get_mapped(self->widget_.get()) ||
+        !gtk_widget_get_visible(self->widget_.get())) {
+        return G_SOURCE_REMOVE;
+    }
+
+    // Throttle: animate ~20 FPS instead of full refresh rate
+    self->tick_accum_ += 1;
+    if (self->tick_accum_ < 3) {
+        return G_SOURCE_CONTINUE;
+    }
+    self->tick_accum_ = 0;
 
     // Animate the wavy phase (traveling wave)
-    self->animation_phase_ += 0.08f;
+    self->animation_phase_ += 0.06f;
     if (self->animation_phase_ > 2.0f * M_PI) {
         self->animation_phase_ -= 2.0f * M_PI;
     }
 
-    // Recompute smoothed samples with new phase
     self->compute_smoothed_samples();
-
-    // Queue a redraw for the next frame
     gtk_widget_queue_draw(self->widget_.get());
-
-    // Continue ticking (GDK will cap at the frame rate)
     return G_SOURCE_CONTINUE;
 }
 

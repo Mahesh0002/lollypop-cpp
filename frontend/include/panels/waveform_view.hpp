@@ -93,6 +93,7 @@ private:
 
     // Animation phase for traveling wave effect
     float animation_phase_ = 0.0f;
+    int tick_accum_ = 0;
 
     // Start the frame-clock tick callback (only when playing).
     void start_tick();

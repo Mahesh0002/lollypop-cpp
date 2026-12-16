@@ -50,7 +50,8 @@ void EqualizerIndicator::set_playing(bool playing) {
 
 void EqualizerIndicator::start_tick() {
     if (tick_id_ != 0) return;
-    if (!gtk_widget_get_realized(widget_.get())) return;
+    if (!widget_ || !gtk_widget_get_realized(widget_.get())) return;
+    if (!gtk_widget_get_visible(widget_.get()) || !gtk_widget_get_mapped(widget_.get())) return;
     if (!animations_enabled()) return;
     tick_id_ = gtk_widget_add_tick_callback(widget_.get(), on_tick, this,
                                             nullptr);
@@ -58,7 +59,7 @@ void EqualizerIndicator::start_tick() {
 
 void EqualizerIndicator::stop_tick() {
     if (tick_id_ == 0) return;
-    gtk_widget_remove_tick_callback(widget_.get(), tick_id_);
+    if (widget_) gtk_widget_remove_tick_callback(widget_.get(), tick_id_);
     tick_id_ = 0;
     phase_ = 0.0;
 }
@@ -68,7 +69,10 @@ gboolean EqualizerIndicator::on_tick(GtkWidget* widget, GdkFrameClock* clock,
     (void)widget;
     (void)clock;
     auto* self = static_cast<EqualizerIndicator*>(user_data);
-    if (!self || !self->playing_) return G_SOURCE_REMOVE;
+    if (!self || !self->playing_ || !self->widget_) return G_SOURCE_REMOVE;
+    if (!gtk_widget_get_mapped(self->widget_.get()) || !gtk_widget_get_visible(self->widget_.get())) {
+        return G_SOURCE_REMOVE;
+    }
 
     if (!animations_enabled()) {
         self->tick_id_ = 0;
@@ -76,7 +80,7 @@ gboolean EqualizerIndicator::on_tick(GtkWidget* widget, GdkFrameClock* clock,
         return G_SOURCE_REMOVE;
     }
 
-    self->phase_ += 0.18;
+    self->phase_ += 0.12;
     if (self->phase_ > kTwoPi) self->phase_ -= kTwoPi;
     gtk_widget_queue_draw(self->widget_.get());
     return G_SOURCE_CONTINUE;
