@@ -146,7 +146,9 @@ void ProgressWave::set_duration(double duration) {
 void ProgressWave::set_progress(double fraction) {
     if (seeking_) return;
 
-    progress_ = std::clamp(fraction, 0.0, 1.0);
+    const double clamped = std::clamp(fraction, 0.0, 1.0);
+    if (std::abs(clamped - progress_) < 0.0002) return;
+    progress_ = clamped;
     if (scale_) {
         updating_ = true;
         gtk_range_set_value(GTK_RANGE(scale_), progress_);
@@ -239,6 +241,10 @@ void ProgressWave::set_spectrum(const std::vector<float>& magnitudes) {
 
 void ProgressWave::start_animation() {
     if (wave_tick_source_ != 0) return;
+    if (wave_area_ && (!gtk_widget_get_mapped(wave_area_) ||
+                       !gtk_widget_get_visible(wave_area_))) {
+        return;
+    }
     if (!animations_enabled()) {
         // Reduced motion: keep the wave static instead of animating it.
         if (wave_area_) gtk_widget_queue_draw(wave_area_);
@@ -420,6 +426,13 @@ gboolean ProgressWave::on_tick(gpointer user_data) {
     // Honour reduced motion while running: drop the timer so no idle 30fps
     // work is scheduled. Playback state changes restart it when enabled again.
     if (!self->animations_enabled()) {
+        self->wave_tick_source_ = 0;
+        self->last_frame_time_ = 0;
+        return G_SOURCE_REMOVE;
+    }
+
+    if (!gtk_widget_get_mapped(self->wave_area_) ||
+        !gtk_widget_get_visible(self->wave_area_)) {
         self->wave_tick_source_ = 0;
         self->last_frame_time_ = 0;
         return G_SOURCE_REMOVE;

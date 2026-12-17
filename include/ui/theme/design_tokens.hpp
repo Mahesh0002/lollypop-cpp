@@ -277,44 +277,6 @@ enum class PaletteVariant {
 inline void append_scheme_tokens(std::ostringstream& css, bool dark,
                                  Rgb accent, PaletteVariant variant) {
     // Variant palettes (user-requested Sequoia notch palettes + options)
-    const NamedColor default_dark_colors[] = {
-        {"--surface-app", rgb_from_hex("#0B0B10")},
-        {"--surface-sidebar", rgb_from_hex("#111118")},
-        {"--surface-panel", rgb_from_hex("#16161F")},
-        {"--surface-elevated", rgb_from_hex("#1C1C27")},
-        {"--surface-raised", rgb_from_hex("#232331")},
-        {"--text-primary", rgb_from_hex("#F5F5F7")},
-        {"--text-secondary", rgb_from_hex("#B8B6C6")},
-        {"--text-tertiary", rgb_from_hex("#8E8B9E")},
-        {"--text-quaternary", rgb_from_hex("#6A6778")},
-        {"--text-disabled", rgb_from_hex("#5A5768")},
-        {"--border-subtle", rgb_from_hex("#2A2A38")},
-        {"--border-strong", rgb_from_hex("#3A3A4C")},
-        {"--success", rgb_from_hex("#32D74B")},
-        {"--warning", rgb_from_hex("#FFD60A")},
-        {"--error", rgb_from_hex("#FF453A")},
-        {"--info", rgb_from_hex("#64D2FF")},
-        {"--scrim-text", rgb_from_hex("#FFFFFF")},
-    };
-    const NamedColor default_light_colors[] = {
-        {"--surface-app", rgb_from_hex("#F5F5F7")},
-        {"--surface-sidebar", rgb_from_hex("#EFEFF2")},
-        {"--surface-panel", rgb_from_hex("#FFFFFF")},
-        {"--surface-elevated", rgb_from_hex("#FFFFFF")},
-        {"--surface-raised", rgb_from_hex("#F7F7FA")},
-        {"--text-primary", rgb_from_hex("#1D1D1F")},
-        {"--text-secondary", rgb_from_hex("#55555D")},
-        {"--text-tertiary", rgb_from_hex("#6B6B73")},
-        {"--text-quaternary", rgb_from_hex("#A0A0A8")},
-        {"--text-disabled", rgb_from_hex("#B4B4BC")},
-        {"--border-subtle", rgb_from_hex("#E2E2E8")},
-        {"--border-strong", rgb_from_hex("#C7C7D1")},
-        {"--success", rgb_from_hex("#1E8A32")},
-        {"--warning", rgb_from_hex("#B58900")},
-        {"--error", rgb_from_hex("#D70015")},
-        {"--info", rgb_from_hex("#0A84B8")},
-        {"--scrim-text", rgb_from_hex("#1D1D1F")},
-    };
     // Deep Slate / requested set (default-ish): bg #1E2632, surface #262F3C, elevated #2C3644, fg #EEF0F3, fg2 #A9B6C8, fg3 #7E8CA0
     const NamedColor deep_slate_dark_colors[] = {
         {"--surface-app", rgb_from_hex("#1E2632")},

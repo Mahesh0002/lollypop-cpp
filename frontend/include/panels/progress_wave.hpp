@@ -58,7 +58,7 @@ public:
     void set_spectrum(const std::vector<float>& magnitudes);
 
 private:
-    static constexpr guint kWaveFrameMs = 33;
+    static constexpr guint kWaveFrameMs = 50;
     static constexpr guint kSeekCommitDelayMs = 120;
     static constexpr double kWaveLineWidth = 4.0;
     static constexpr double kWaveAmplitudeMultiplier = 0.5;
