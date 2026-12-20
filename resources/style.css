@@ -2132,7 +2132,8 @@ scrollbar button {
     outline: none;
 }
 
-/* Now Playing origin badge: Local vs Cloud. Shown above the track title. */
+/* Now Playing origin badge: Local vs Cloud. Shown above the track title.
+   Centering is done via halign in C++ code (gtk_widget_set_halign). */
 .now-playing-origin {
     font-size: 9px;
     font-weight: var(--font-weight-semibold);
@@ -2140,9 +2141,7 @@ scrollbar button {
     text-transform: uppercase;
     padding: 1px 8px;
     border-radius: 8px;
-    margin: 0 auto 6px auto;
-    text-align: center;
-    display: inline-block;
+    margin-bottom: 6px;
 }
 
 .now-playing-origin-local {
