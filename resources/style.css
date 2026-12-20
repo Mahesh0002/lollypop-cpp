@@ -1211,6 +1211,7 @@ listboxrow:selected {
 .now-playing-artwork {
     margin-bottom: 2px;
     min-width: 0;
+    min-height: 200px;
 }
 
 .now-playing-artwork-image {
@@ -2137,10 +2138,11 @@ scrollbar button {
     font-weight: var(--font-weight-semibold);
     letter-spacing: 0.4px;
     text-transform: uppercase;
-    padding: 1px 6px;
+    padding: 1px 8px;
     border-radius: 8px;
-    margin: 0 auto;
+    margin: 0 auto 6px auto;
     text-align: center;
+    display: inline-block;
 }
 
 .now-playing-origin-local {
