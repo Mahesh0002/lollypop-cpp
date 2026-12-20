@@ -73,6 +73,34 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_visible(search_label, TRUE);
     gtk_box_append(GTK_BOX(header_box_.get()), search_label);
 
+    // Search input: the user types here to search local + remote (cloud)
+    // library tracks through BackendController::search_tracks().
+    search_entry_.reset(gtk_search_entry_new());
+    g_object_ref_sink(search_entry_.get());
+    gtk_widget_add_css_class(search_entry_.get(), "search-header-entry");
+    gtk_search_entry_set_placeholder_text(
+        GTK_SEARCH_ENTRY(search_entry_.get()), "Search artists, albums, tracks...");
+    gtk_widget_set_hexpand(search_entry_.get(), TRUE);
+    gtk_widget_set_valign(search_entry_.get(), GTK_ALIGN_CENTER);
+    gtk_widget_set_visible(search_entry_.get(), TRUE);
+    g_signal_connect(search_entry_.get(), "activate",
+                     G_CALLBACK(+[](GtkSearchEntry* entry, gpointer user_data) {
+                         auto* self = static_cast<SearchResultsPage*>(user_data);
+                         self->on_search_activated();
+                     }),
+                     this);
+    g_signal_connect(search_entry_.get(), "search-changed",
+                     G_CALLBACK(+[](GtkSearchEntry* entry, gpointer user_data) {
+                         auto* self = static_cast<SearchResultsPage*>(user_data);
+                         const char* text = gtk_editable_get_text(
+                             GTK_EDITABLE(entry));
+                         if (!text || *text == '\0') {
+                             self->on_search_activated();
+                         }
+                     }),
+                     this);
+    gtk_box_append(GTK_BOX(header_box_.get()), search_entry_.get());
+
     query_label_.reset(gtk_label_new(""));
     g_object_ref_sink(query_label_.get());
     gtk_widget_add_css_class(query_label_.get(), "search-header-query");
@@ -159,6 +187,12 @@ void SearchResultsPage::search(const std::string& query, uint64_t generation) {
     result_track_ids_.clear();
     loaded_count_ = 0;
     total_count_ = 0;
+
+    // Keep the search entry in sync with the query being executed.
+    if (search_entry_) {
+        gtk_editable_set_text(GTK_EDITABLE(search_entry_.get()),
+                                  query.c_str());
+    }
 
     if (query_label_) {
         const std::string label = query.empty()
@@ -308,6 +342,23 @@ void SearchResultsPage::refresh() {
     if (!current_query_.empty()) {
         search(current_query_, ++current_generation_);
     }
+}
+
+void SearchResultsPage::on_search_activated() {
+    if (!library_service_) return;
+    const char* text = gtk_editable_get_text(
+        GTK_EDITABLE(search_entry_.get()));
+    std::string query = text ? text : "";
+    // Trim whitespace; ignore empty queries.
+    size_t start = query.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) {
+        show_empty_state("Enter a search term");
+        return;
+    }
+    size_t end = query.find_last_not_of(" \t\r\n");
+    query = query.substr(start, end - start + 1);
+    if (query == current_query_) return;
+    search(query, ++current_generation_);
 }
 
 } // namespace lollypop

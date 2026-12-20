@@ -51,6 +51,7 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> header_box_;
     std::unique_ptr<GtkWidget, WidgetDeleter> content_area_;
     std::unique_ptr<GtkWidget, WidgetDeleter> list_box_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> search_entry_;
     std::unique_ptr<GtkWidget, WidgetDeleter> query_label_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_state_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_desc_;
@@ -81,6 +82,7 @@ private:
 
     void on_track_played(const Track& track, size_t index);
     void on_track_liked(const Track& track, bool liked);
+    void on_search_activated();
 };
 
 } // namespace lollypop

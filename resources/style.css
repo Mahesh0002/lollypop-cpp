@@ -2114,6 +2114,21 @@ scrollbar button {
     font-weight: var(--font-weight-medium);
 }
 
+.search-header-entry {
+    min-width: 200px;
+    font-size: var(--font-body);
+    border: none;
+    box-shadow: none;
+    background: transparent;
+    color: var(--text-primary);
+    caret-color: var(--accent-color);
+}
+
+.search-header-entry:focus {
+    box-shadow: none;
+    outline: none;
+}
+
 /* Songs table: quiet column labels, compact filter, tabular numbers. The
    column bar has no fixed height; it is sized by the sort buttons below. */
 .songs-header {
