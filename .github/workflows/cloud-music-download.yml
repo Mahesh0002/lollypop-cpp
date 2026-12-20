@@ -1,0 +1,95 @@
+name: Cloud Music Download & Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'Apple Music URL, YouTube URL, or search text (passed from app search-upload button)'
+        required: true
+      album:
+        description: 'Download full album instead of single track'
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  download-and-publish:
+    name: Download from bucket scripts, upload FLACs to HF bucket, cleanup
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system and Python dependencies
+        run: |
+          sudo apt-get update -y && sudo apt-get install -y ffmpeg
+          pip install --quiet yt-dlp boto3 mutagen pillow requests musicbrainzngs
+
+      - name: Configure AWS credentials (hf-readonly + hf-write)
+        run: |
+          mkdir -p ~/.aws
+          printf '[hf-readonly]\n' > ~/.aws/credentials
+          printf 'aws_access_key_id = %s\n' "${{ secrets.HF_READONLY_ACCESS_KEY }}" >> ~/.aws/credentials
+          printf 'aws_secret_access_key = %s\n' "${{ secrets.HF_READONLY_SECRET_KEY }}" >> ~/.aws/credentials
+          printf '\n[hf-write]\n' >> ~/.aws/credentials
+          printf 'aws_access_key_id = %s\n' "${{ secrets.HF_WRITE_ACCESS_KEY }}" >> ~/.aws/credentials
+          printf 'aws_secret_access_key = %s\n' "${{ secrets.HF_WRITE_SECRET_KEY }}" >> ~/.aws/credentials
+          printf '\n[default]\nregion = us-east-1\n' >> ~/.aws/credentials
+          chmod 600 ~/.aws/credentials
+
+      - name: Download scripts from HF bucket (read-only, hf-readonly)
+        env:
+          AWS_PROFILE: hf-readonly
+        run: |
+          mkdir -p $HOME/lollypop-extension/backend
+          aws --profile hf-readonly \
+            --endpoint-url https://Lord731095.s3.hf.co \
+            s3 cp s3://lollypop-cloud/lollypop-extension/scripts/music.sh \
+            $HOME/lollypop-extension/scripts/music.sh
+          aws --profile hf-readonly \
+            --endpoint-url https://Lord731095.s3.hf.co \
+            s3 cp s3://lollypop-cloud/lollypop-extension/backend/ \
+            $HOME/lollypop-extension/backend/ --recursive
+
+      - name: Verify downloaded scripts
+        run: |
+          ls -la $HOME/lollypop-extension/scripts/music.sh
+          ls -la $HOME/lollypop-extension/backend/download.py
+          ls -la $HOME/lollypop-extension/backend/main.py
+          ls -la $HOME/lollypop-extension/backend/api_fetcher.py
+          ls -la $HOME/lollypop-extension/backend/hashing.py
+          ls -la $HOME/lollypop-extension/backend/metadata.py
+
+      - name: Run music download pipeline (Apple Music metadata + yt-dlp + FLAC organizer)
+        env:
+          MUSIC_EXTENSION_DIR: $HOME/lollypop-extension
+          MUSIC_LIBRARY_DIR: $HOME/Music
+        run: |
+          chmod +x $HOME/lollypop-extension/scripts/music.sh
+          source $HOME/lollypop-extension/scripts/music.sh
+          if [ "${{ github.event.inputs.album }}" = "true" ]; then
+            music album "${{ github.event.inputs.url }}"
+          else
+            music "${{ github.event.inputs.url }}"
+          fi
+
+      - name: Upload downloaded FLACs to HF bucket (hf-write, media/ keys)
+        env:
+          AWS_PROFILE: hf-write
+        run: |
+          while IFS= read -r -d '' flac; do
+            sha=$(sha256sum "$flac" | awk '{print $1}')
+            aws --profile hf-write \
+              --endpoint-url https://Lord731095.s3.hf.co \
+              s3 cp "$flac" "s3://lollypop-cloud/media/${sha}.flac" \
+              --content-type audio/flac --quiet
+            echo "uploaded media/${sha}.flac"
+          done < <(find $HOME/Music -name "*.flac" -print0 2>/dev/null)
+
+      - name: Clean up local files (only HF retains the files)
+        run: |
+          find $HOME/Music -name "*.flac" -delete 2>/dev/null || true
+          find $HOME/.cache/lollypop-extension/downloads -type f -delete 2>/dev/null || true
+          rm -rf $HOME/lollypop-extension
+          echo "local files cleaned; only HF bucket retains the uploaded FLACs"
