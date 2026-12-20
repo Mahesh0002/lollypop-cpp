@@ -506,7 +506,8 @@ void MainWindow::connect_backend() {
     backend->add_track_changed_callback([this](const Track& track) {
         bottom_playback_->update_track_info(track.title, track.artist,
                                             track.artwork_path);
-        right_now_playing_->update_track_info(track.title, track.artist,
+        right_now_playing_->update_track_info(track.id, track.title,
+                                              track.artist,
                                               track.artwork_path);
         fullscreen_player_->update_track_info(track.title, track.artist,
                                               track.album, track.artwork_path);
@@ -584,7 +585,8 @@ void MainWindow::connect_backend() {
         bottom_playback_->update_track_info(current_track.title,
                                             current_track.artist,
                                             current_track.artwork_path);
-        right_now_playing_->update_track_info(current_track.title,
+        right_now_playing_->update_track_info(current_track.id,
+                                              current_track.title,
                                               current_track.artist,
                                               current_track.artwork_path);
         fullscreen_player_->update_track_info(current_track.title,

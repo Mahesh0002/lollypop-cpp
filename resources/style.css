@@ -2131,6 +2131,30 @@ scrollbar button {
     outline: none;
 }
 
+/* Now Playing origin badge: Local vs Cloud. Shown above the track title. */
+.now-playing-origin {
+    font-size: 9px;
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+    padding: 1px 6px;
+    border-radius: 8px;
+    margin: 0 auto;
+    text-align: center;
+}
+
+.now-playing-origin-local {
+    color: var(--text-tertiary);
+    background: rgba(128, 128, 128, 0.15);
+    border: 1px solid rgba(128, 128, 128, 0.3);
+}
+
+.now-playing-origin-cloud {
+    color: #6366f1;
+    background: rgba(99, 102, 241, 0.15);
+    border: 1px solid rgba(99, 102, 241, 0.35);
+}
+
 .search-header-entry entry {
     color: var(--text-primary);
 }
