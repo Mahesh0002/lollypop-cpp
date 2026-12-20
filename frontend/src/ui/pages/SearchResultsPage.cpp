@@ -461,30 +461,8 @@ void SearchResultsPage::on_upload_clicked() {
                      this);
     gtk_box_append(GTK_BOX(content), upload_download_btn_);
 
-    // --- Downloaded paths list ---
-    GtkWidget* paths_label = gtk_label_new("Downloaded files");
-    gtk_widget_add_css_class(paths_label, "caption");
-    gtk_label_set_xalign(GTK_LABEL(paths_label), 0.0);
-    gtk_widget_set_visible(paths_label, TRUE);
-    gtk_box_append(GTK_BOX(content), paths_label);
-
-    GtkWidget* scrolled = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled),
-                                   GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_widget_set_hexpand(scrolled, TRUE);
-    gtk_widget_set_vexpand(scrolled, FALSE);
-    gtk_widget_set_size_request(scrolled, -1, 120);
-    gtk_widget_set_visible(scrolled, TRUE);
-    gtk_box_append(GTK_BOX(content), scrolled);
-
-    upload_path_list_ = gtk_list_box_new();
-    gtk_widget_set_hexpand(upload_path_list_, TRUE);
-    gtk_widget_set_visible(upload_path_list_, TRUE);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled),
-                                  upload_path_list_);
-
     // --- Publish button ---
-    upload_publish_btn_ = gtk_button_new_with_label("Publish to Cloud");
+    upload_publish_btn_ = gtk_button_new_with_label("Publish to Cloud (HF)");
     gtk_widget_add_css_class(upload_publish_btn_, "upload-publish-btn");
     gtk_widget_set_hexpand(upload_publish_btn_, TRUE);
     gtk_widget_set_sensitive(upload_publish_btn_, FALSE);
@@ -498,7 +476,7 @@ void SearchResultsPage::on_upload_clicked() {
     gtk_box_append(GTK_BOX(content), upload_publish_btn_);
 
     // --- Status label ---
-    upload_status_label_ = gtk_label_new("Ready");
+    upload_status_label_ = gtk_label_new("Ready — nothing saved locally");
     gtk_widget_add_css_class(upload_status_label_, "upload-status");
     gtk_label_set_xalign(GTK_LABEL(upload_status_label_), 0.0);
     gtk_widget_set_hexpand(upload_status_label_, TRUE);
@@ -514,11 +492,12 @@ void SearchResultsPage::on_upload_response(int response_id) {
         upload_dialog_ = nullptr;
         upload_url_entry_ = nullptr;
         upload_album_check_ = nullptr;
-        upload_path_list_ = nullptr;
         upload_status_label_ = nullptr;
         upload_download_btn_ = nullptr;
         upload_publish_btn_ = nullptr;
-        downloaded_paths_.clear();
+        temp_staging_paths_.clear();
+        pending_upload_query_.clear();
+        pending_upload_album_ = false;
     }
 }
 
@@ -577,17 +556,27 @@ void SearchResultsPage::on_upload_download() {
     size_t end = query.find_last_not_of(" \t\r\n");
     query = query.substr(start, end - start + 1);
 
+    // Remember the query for publishing later
+    pending_upload_query_ = query;
+    pending_upload_album_ = gtk_toggle_button_get_active(
+        GTK_TOGGLE_BUTTON(upload_album_check_));
+
     gtk_widget_set_sensitive(upload_download_btn_, FALSE);
-    append_upload_log("Downloading: " + query);
+    gtk_widget_set_sensitive(upload_publish_btn_, FALSE);
+    append_upload_log("Downloading to temp (never saved locally): " + query);
 
     // Run download in a background thread so the UI stays responsive.
     auto* self = this;
     std::string query_copy = query;
-    bool album_mode = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(upload_album_check_));
+    bool album_mode = pending_upload_album_;
     std::thread([self, query_copy, album_mode]() {
+        // Download to a temp staging directory -- never to ~/Music.
+        // --no-organize keeps files in temp staging; they are not moved
+        // to ORGANIZED_MUSIC_DIR.
         std::vector<std::string> args;
         args.push_back(venv_python());
         args.push_back(download_script());
+        args.push_back("--no-organize");
         if (album_mode) {
             args.push_back("--album");
         }
@@ -615,64 +604,51 @@ void SearchResultsPage::on_upload_download() {
 void SearchResultsPage::on_upload_download_finished(const std::string& out,
                                                      const std::string& err,
                                                      int exit_code) {
-    append_upload_log("Exit code: " + std::to_string(exit_code));
+    append_upload_log("Download exit code: " + std::to_string(exit_code));
     if (!out.empty()) append_upload_log("STDOUT:\n" + out);
     if (!err.empty()) append_upload_log("STDERR:\n" + err);
 
-    // Parse downloaded paths from output: look for .flac paths
-    downloaded_paths_.clear();
+    // Parse temp staging paths from the download output.
+    // With --no-organize, files stay in temp staging (not ~/Music).
+    temp_staging_paths_.clear();
     size_t pos = 0;
     while ((pos = out.find(".flac", pos)) != std::string::npos) {
         size_t path_start = out.rfind("/", pos);
         if (path_start != std::string::npos) {
             std::string path = out.substr(path_start, pos - path_start + 5);
             bool found = false;
-            for (const auto& p : downloaded_paths_) {
+            for (const auto& p : temp_staging_paths_) {
                 if (p == path) { found = true; break; }
             }
-            if (!found) downloaded_paths_.push_back(path);
+            if (!found) temp_staging_paths_.push_back(path);
         }
         pos += 5;
     }
 
-    // Refresh the path list
-    gtk_list_box_remove_all(GTK_LIST_BOX(upload_path_list_));
-    for (const auto& path : downloaded_paths_) {
-        GtkWidget* row = gtk_list_box_row_new();
-        gtk_widget_set_hexpand(row, TRUE);
-        gtk_widget_set_visible(row, TRUE);
-        GtkWidget* label = gtk_label_new(path.c_str());
-        gtk_widget_set_hexpand(label, TRUE);
-        gtk_label_set_xalign(GTK_LABEL(label), 0.0);
-        gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
-        gtk_widget_set_visible(label, TRUE);
-        gtk_box_append(GTK_BOX(row), label);
-        gtk_list_box_append(GTK_LIST_BOX(upload_path_list_), row);
-    }
-
-    gtk_widget_set_sensitive(upload_publish_btn_, !downloaded_paths_.empty());
     gtk_widget_set_sensitive(upload_download_btn_, TRUE);
 
-    if (exit_code == 0 && !downloaded_paths_.empty()) {
-        append_upload_log("Download complete. " +
-                          std::to_string(downloaded_paths_.size()) +
-                          " file(s) ready to publish.");
+    if (exit_code == 0 && !temp_staging_paths_.empty()) {
+        gtk_widget_set_sensitive(upload_publish_btn_, TRUE);
+        append_upload_log("Download complete to temp staging. " +
+                          std::to_string(temp_staging_paths_.size()) +
+                          " file(s) ready to publish to cloud.");
+        append_upload_log("Nothing saved to ~/Music — files are in temp only.");
     } else if (exit_code != 0) {
         append_upload_log("Download failed or produced no files.");
     }
 }
 
 void SearchResultsPage::on_upload_publish() {
-    if (downloaded_paths_.empty()) return;
+    if (temp_staging_paths_.empty()) return;
 
     gtk_widget_set_sensitive(upload_publish_btn_, FALSE);
     append_upload_log("Publishing " +
-                      std::to_string(downloaded_paths_.size()) +
-                      " file(s) to cloud...");
+                      std::to_string(temp_staging_paths_.size()) +
+                      " file(s) directly to Hugging Face bucket...");
 
     // Run publish in a background thread so the UI stays responsive.
     auto* self = this;
-    std::vector<std::string> paths_copy = downloaded_paths_;
+    std::vector<std::string> paths_copy = temp_staging_paths_;
     std::thread([self, paths_copy]() {
         std::vector<std::string> args;
         args.push_back(venv_python());
@@ -709,17 +685,17 @@ void SearchResultsPage::on_upload_publish_finished(const std::string& out,
     if (!err.empty()) append_upload_log("STDERR:\n" + err);
 
     if (exit_code == 0) {
-        append_upload_log("Publish complete! Refreshing search results...");
-        // Refresh the current search to show newly published cloud tracks
+        append_upload_log("Publish complete! Files uploaded directly to HF bucket.");
+        append_upload_log("Temp staging files cleaned up — nothing saved locally.");
+        // Refresh search results to show newly published cloud tracks
         if (!current_query_.empty()) {
             search(current_query_, ++current_generation_);
         }
-        // Clear the download list after successful publish
-        downloaded_paths_.clear();
-        gtk_list_box_remove_all(GTK_LIST_BOX(upload_path_list_));
+        // Clear temp staging list after successful publish
+        temp_staging_paths_.clear();
         gtk_widget_set_sensitive(upload_publish_btn_, FALSE);
     } else {
-        append_upload_log("Publish failed.");
+        append_upload_log("Publish failed. Temp files may still exist locally.");
         gtk_widget_set_sensitive(upload_publish_btn_, TRUE);
     }
 }

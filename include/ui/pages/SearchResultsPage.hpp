@@ -61,12 +61,14 @@ private:
     GtkWidget* upload_dialog_ = nullptr;
     GtkWidget* upload_url_entry_ = nullptr;
     GtkWidget* upload_album_check_ = nullptr;
-    GtkWidget* upload_path_list_ = nullptr;
     GtkWidget* upload_status_label_ = nullptr;
     GtkWidget* upload_download_btn_ = nullptr;
     GtkWidget* upload_publish_btn_ = nullptr;
 
-    std::vector<std::string> downloaded_paths_;
+    // Temp staging paths (downloaded to temp, never to ~/Music)
+    std::vector<std::string> temp_staging_paths_;
+    std::string pending_upload_query_;
+    bool pending_upload_album_ = false;
 
     // Temporary state for idle callbacks from background threads
     std::string idle_out_;
