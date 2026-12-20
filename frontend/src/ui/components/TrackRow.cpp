@@ -488,6 +488,25 @@ void TrackRow::setup_ui() {
                                 equalizer_->get_widget());
         gtk_overlay_set_measure_overlay(GTK_OVERLAY(artwork_stack),
                                         equalizer_->get_widget(), FALSE);
+
+        // Cloud source badge: remote tracks carry "remote:"-prefixed IDs.
+        // Derived here (no Track struct change) to keep the UI layer thin.
+        if (track_.id.rfind("remote:", 0) == 0) {
+            source_badge_.reset(gtk_label_new("☁"));
+            g_object_ref_sink(source_badge_.get());
+            gtk_widget_add_css_class(source_badge_.get(),
+                                     "track-row-source-badge");
+            gtk_widget_set_valign(source_badge_.get(), GTK_ALIGN_END);
+            gtk_widget_set_halign(source_badge_.get(), GTK_ALIGN_END);
+            gtk_widget_set_margin_end(source_badge_.get(), 4);
+            gtk_widget_set_margin_bottom(source_badge_.get(), 4);
+            gtk_widget_set_visible(source_badge_.get(), TRUE);
+            gtk_overlay_add_overlay(GTK_OVERLAY(artwork_stack),
+                                    source_badge_.get());
+            gtk_overlay_set_measure_overlay(GTK_OVERLAY(artwork_stack),
+                                            source_badge_.get(), FALSE);
+        }
+
         gtk_box_append(GTK_BOX(box), artwork_stack);
     }
 

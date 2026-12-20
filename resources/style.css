@@ -2388,6 +2388,20 @@ searchentry:focus,
     box-shadow: none;
 }
 
+/* Cloud source badge overlaid on track-row artwork for remote (cloud) tracks. */
+.track-row-source-badge {
+    color: #6366f1;
+    background: rgba(99, 102, 241, 0.12);
+    border: 1px solid rgba(99, 102, 241, 0.35);
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 10px;
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: 0;
+    min-width: 18px;
+    min-height: 14px;
+}
+
 .track-row-number {
     color: var(--text-tertiary);
     font-size: var(--font-subhead);
