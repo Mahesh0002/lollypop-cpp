@@ -53,8 +53,25 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> list_box_;
     std::unique_ptr<GtkWidget, WidgetDeleter> search_entry_;
     std::unique_ptr<GtkWidget, WidgetDeleter> query_label_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> upload_button_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_state_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_desc_;
+
+    // Upload dialog widgets
+    GtkWidget* upload_dialog_ = nullptr;
+    GtkWidget* upload_url_entry_ = nullptr;
+    GtkWidget* upload_album_check_ = nullptr;
+    GtkWidget* upload_path_list_ = nullptr;
+    GtkWidget* upload_status_label_ = nullptr;
+    GtkWidget* upload_download_btn_ = nullptr;
+    GtkWidget* upload_publish_btn_ = nullptr;
+
+    std::vector<std::string> downloaded_paths_;
+
+    // Temporary state for idle callbacks from background threads
+    std::string idle_out_;
+    std::string idle_err_;
+    int idle_exit_code_ = 0;
 
     MainWindow* main_window_;
     ILibraryService* library_service_;
@@ -83,6 +100,17 @@ private:
     void on_track_played(const Track& track, size_t index);
     void on_track_liked(const Track& track, bool liked);
     void on_search_activated();
+    void on_upload_clicked();
+    void on_upload_download();
+    void on_upload_publish();
+    void on_upload_download_finished(const std::string& out,
+                                     const std::string& err, int exit_code);
+    void on_upload_publish_finished(const std::string& out,
+                                    const std::string& err, int exit_code);
+    void on_upload_response(int response_id);
+    void run_upload_command(const std::vector<std::string>& args,
+                            std::string& out, std::string& err, int& exit_code);
+    void append_upload_log(const std::string& text);
 };
 
 } // namespace lollypop

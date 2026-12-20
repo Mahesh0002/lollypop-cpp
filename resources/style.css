@@ -2132,6 +2132,34 @@ scrollbar button {
     outline: none;
 }
 
+/* Upload button in search header */
+.search-header-upload {
+    min-width: 36px;
+    min-height: 36px;
+    border-radius: 6px;
+    background: var(--surface-hover);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+}
+
+.search-header-upload:hover {
+    background: var(--accent-color);
+    color: var(--text-inverse);
+}
+
+/* Upload dialog status */
+.upload-status {
+    font-size: var(--font-footnote);
+    color: var(--text-tertiary);
+    font-family: monospace;
+    white-space: pre-wrap;
+    min-height: 60px;
+}
+
+.upload-url-entry {
+    font-size: var(--font-body);
+}
+
 /* Now Playing origin badge: Local vs Cloud. Shown above the track title.
    Centering is done via halign in C++ code (gtk_widget_set_halign). */
 .now-playing-origin {
