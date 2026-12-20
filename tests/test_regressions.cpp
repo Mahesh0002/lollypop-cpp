@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <future>
 #include <memory>
 #include <cstddef>
@@ -406,4 +408,44 @@ TEST(Sto4, PruneRemovesOrphanAlbumsAndArtists) {
     std::filesystem::remove(path, ec);
     std::filesystem::remove(path + "-wal", ec);
     std::filesystem::remove(path + "-shm", ec);
+}
+
+// ---------------------------------------------------------------- LRC fixtures (B143)
+// Shared .lrc+.expected fixtures (also run by tests/check_lrc_fixtures.py
+// against the Python extension parser).  Covers: fractional scaling
+// (2-digit .50, 1-digit .5), [offset:] application, multi-timestamp
+// lines, and word-level tags.
+TEST(LrcFixtures, SharedFixturesParse) {
+    const std::string dir = LRC_FIXTURE_DIR;
+    const char* cases[] = {"basic", "offset", "multi", "words"};
+    for (const char* name : cases) {
+        SCOPED_TRACE(std::string("fixture: ") + name);
+        std::ifstream in(dir + "/" + name + ".lrc");
+        ASSERT_TRUE(in.good()) << "missing fixture " << name;
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        auto result = LrcParser::parse(ss.str());
+
+        std::ifstream exp_file(dir + "/" + name + ".expected");
+        ASSERT_TRUE(exp_file.good());
+        std::vector<std::pair<int, std::string>> want;
+        std::string line;
+        while (std::getline(exp_file, line)) {
+            if (line.empty()) continue;
+            auto tab = line.find('\t');
+            ASSERT_NE(tab, std::string::npos) << line;
+            want.emplace_back(std::stoi(line.substr(0, tab)), line.substr(tab + 1));
+        }
+        ASSERT_EQ(result.lines.size(), want.size());
+        for (std::size_t i = 0; i < want.size(); ++i) {
+            EXPECT_EQ(result.lines[i].start_ms, want[i].first) << "line " << i;
+            EXPECT_EQ(result.lines[i].text, want[i].second) << "line " << i;
+        }
+        if (std::string(name) == "words") {
+            ASSERT_EQ(result.lines.size(), 1u);
+            ASSERT_EQ(result.lines[0].words.size(), 2u);
+            EXPECT_EQ(result.lines[0].words[0].start_ms, 1000);
+            EXPECT_EQ(result.lines[0].words[1].start_ms, 1500);
+        }
+    }
 }

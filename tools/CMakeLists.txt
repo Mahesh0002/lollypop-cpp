@@ -22,3 +22,4 @@ target_link_libraries(fetch_lyrics PRIVATE
     PkgConfig::LIBCURL
     Threads::Threads
 )
+add_subdirectory(stream_probe)

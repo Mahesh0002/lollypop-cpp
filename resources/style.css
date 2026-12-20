@@ -2567,6 +2567,106 @@ searchentry:focus,
     font-size: var(--font-subhead);
 }
 
+/* Mobile remote player: detail-page surface (AlbumDetailPage) with
+ * Now Playing transport/wave treatment, not settings rows. */
+.remote-player-page,
+.remote-player-content {
+    background-color: var(--surface-app);
+    background-image: none;
+    min-width: 0;
+}
+
+.remote-hero-artwork {
+    border-radius: 12px;
+    box-shadow: 0 10px 28px var(--shadow-38);
+}
+
+.remote-hero-artwork-image {
+    border-radius: 12px;
+}
+
+.remote-player-artist {
+    color: var(--text-secondary);
+}
+
+.remote-player-time {
+    color: var(--text-tertiary);
+    font-size: var(--font-footnote);
+    font-variant-numeric: tabular-nums;
+    min-width: 52px;
+}
+
+.remote-player-list {
+    background-color: transparent;
+    border: none;
+}
+
+.remote-player-list > row {
+    border: none;
+}
+
+.remote-player-row {
+    min-height: 53px;
+    border-radius: var(--radius-md);
+    background-color: transparent;
+    color: var(--text-primary);
+}
+
+.remote-player-row:hover {
+    background-color: var(--bg-hover);
+}
+
+.remote-player-row.active {
+    background-color: var(--accent-soft);
+}
+
+.remote-player-row-tile {
+    min-width: 40px;
+    min-height: 40px;
+    border-radius: 8px;
+    background-color: var(--glass-thin-bg);
+    border: 1px solid var(--glass-thin-border);
+}
+
+.remote-player-row-title {
+    color: var(--text-primary);
+    font-size: var(--font-headline);
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.2px;
+}
+
+.remote-player-row-sub {
+    color: var(--text-tertiary);
+    font-size: var(--font-footnote);
+}
+
+.remote-player-row-status {
+    color: var(--text-tertiary);
+    font-size: var(--font-footnote);
+    font-weight: var(--font-weight-medium);
+}
+
+.remote-player-row-status.playing {
+    color: var(--accent-color);
+}
+
+.remote-player-row-icon {
+    color: var(--text-tertiary);
+}
+
+.mobile-volume-scale {
+    min-width: 180px;
+}
+
+.mobile-device-label {
+    color: var(--text-secondary);
+}
+
+.mobile-tab-note {
+    color: var(--text-tertiary);
+    font-size: var(--font-footnote);
+}
+
 .settings-action-button,
 .new-playlist-button {
     min-height: 34px;

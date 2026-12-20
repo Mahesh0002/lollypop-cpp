@@ -128,6 +128,22 @@ public:
     bool set_preference(const std::string& key, const std::string& value);
     std::optional<std::string> get_preference(const std::string& key) const;
 
+    // Local/remote association (spec 6.6, schema v8). Associations are
+    // independent of local identity; dangling remote IDs are tolerated.
+    struct TrackAssociation {
+        std::string local_track_id;
+        std::string remote_track_id;
+        std::string remote_sha256;
+        std::string match_method;
+        double confidence = 0.0;
+        int64_t created_at = 0;
+    };
+    bool upsert_track_association(const TrackAssociation& assoc);
+    std::optional<TrackAssociation> get_association_for_local(const std::string& local_track_id) const;
+    std::optional<TrackAssociation> get_association_for_remote(const std::string& remote_track_id) const;
+    std::vector<TrackAssociation> get_associations_for_sha256(const std::string& sha256) const;
+    bool delete_track_association(const std::string& local_track_id, const std::string& remote_track_id);
+
     // Statistics
     int get_track_count() const;
     int get_album_count() const;

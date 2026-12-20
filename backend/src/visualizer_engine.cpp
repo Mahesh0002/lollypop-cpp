@@ -12,6 +12,7 @@
 #include "event_bus.hpp"
 
 #include <cmath>
+#include <algorithm>
 #include <complex>
 #include <iostream>
 #include <memory>
@@ -183,12 +184,18 @@ struct VisualizerEngine::Impl {
             // Fill a frame from the ring buffer. If the ring is empty, yield
             // briefly rather than spinning, then retry.
             std::size_t filled = 0;
+            int empty_streak = 0;   // B139: back off while the ring is starved
             while (filled < kFrameSize && running && alive->load()) {
                 float sample = 0.0f;
                 if (ring.pop(sample)) {
                     frame[filled++] = sample;
+                    empty_streak = 0;
                 } else {
-                    std::this_thread::sleep_for(std::chrono::microseconds(200));
+                    // 200us .. 5ms exponential backoff: a silent/paused
+                    // producer previously woke this thread ~5000x/sec.
+                    const int us = std::min(200 << std::min(empty_streak, 5), 5000);
+                    std::this_thread::sleep_for(std::chrono::microseconds(us));
+                    if (empty_streak < 6) ++empty_streak;
                 }
             }
             if (!running || !alive->load()) break;

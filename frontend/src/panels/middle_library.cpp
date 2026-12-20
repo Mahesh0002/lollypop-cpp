@@ -23,6 +23,7 @@
 #include "ui/pages/AlbumDetailPage.hpp"
 #include "ui/pages/ArtistDetailPage.hpp"
 #include "ui/pages/PlaylistDetailPage.hpp"
+#include "ui/pages/RemotePlayerPage.hpp"
 #include "ui/pages/SettingsPage.hpp"
 #include "ui/pages/SearchResultsPage.hpp"
 #include "ui/components/HomePage.hpp"
@@ -262,7 +263,10 @@ void MiddleLibrary::create_placeholder_pages() {
     navigate_to_page(start_page && *start_page ? start_page : "home", false);
 }
 
-void MiddleLibrary::ensure_page(const std::string& page_id) {
+void MiddleLibrary::ensure_page(const std::string& requested_id) {
+    const std::string normalized_id =
+        requested_id == "bluetooth" ? "mobile" : requested_id;
+    const std::string& page_id = normalized_id;
     if (page_id == "search") {
         ensure_search_page();
         return;
@@ -294,6 +298,8 @@ void MiddleLibrary::ensure_page(const std::string& page_id) {
         page = std::make_unique<PlaylistDetailPage>(main_window_, library_service_);
     } else if (page_id == "settings") {
         page = std::make_unique<SettingsPage>(main_window_, library_service_);
+    } else if (page_id == "mobile") {
+        page = std::make_unique<RemotePlayerPage>(main_window_, library_service_);
     }
 
     if (!page) return;
@@ -320,9 +326,12 @@ void MiddleLibrary::register_page(std::unique_ptr<LibraryPage> page) {
     pages_[page_id] = std::move(page);
 }
 
-void MiddleLibrary::navigate_to_page(const std::string& page_id,
+void MiddleLibrary::navigate_to_page(const std::string& requested_id,
                                      bool add_to_history,
                                      const std::string& param) {
+    const std::string normalized_id =
+        requested_id == "bluetooth" ? "mobile" : requested_id;
+    const std::string& page_id = normalized_id;
     ensure_page(page_id);
     if (pages_.find(page_id) == pages_.end()) return;
 
