@@ -61,6 +61,7 @@ void SearchResultsPage::setup_ui() {
     header_box_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12));
     g_object_ref_sink(header_box_.get());
     gtk_widget_add_css_class(header_box_.get(), "search-header");
+    gtk_widget_set_hexpand(header_box_.get(), TRUE);
     gtk_widget_set_margin_start(header_box_.get(), 24);
     gtk_widget_set_margin_end(header_box_.get(), 24);
     gtk_widget_set_margin_top(header_box_.get(), 8);
