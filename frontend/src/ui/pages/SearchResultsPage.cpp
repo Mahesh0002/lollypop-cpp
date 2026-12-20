@@ -11,8 +11,10 @@
 
 #include <gtk/gtk.h>
 #include <algorithm>
+#include <cctype>
 #include <iostream>
 #include <mutex>
+#include <sstream>
 #include <thread>
 
 namespace lollypop {
@@ -611,20 +613,23 @@ void SearchResultsPage::on_upload_download_finished(const std::string& out,
     if (!err.empty()) append_upload_log("STDERR:\n" + err);
 
     // Parse temp staging paths from the download output.
-    // With --no-organize, files stay in temp staging (not ~/Music).
+    // download.py prints "FILE: /path/to/file.flac" for each downloaded file.
     temp_staging_paths_.clear();
-    size_t pos = 0;
-    while ((pos = out.find(".flac", pos)) != std::string::npos) {
-        size_t path_start = out.rfind("/", pos);
-        if (path_start != std::string::npos) {
-            std::string path = out.substr(path_start, pos - path_start + 5);
+    std::istringstream iss(out);
+    std::string line;
+    while (std::getline(iss, line)) {
+        const std::string prefix = "FILE: ";
+        if (line.rfind(prefix, 0) == 0) {
+            std::string path = line.substr(prefix.size());
+            // Trim trailing whitespace
+            while (!path.empty() && std::isspace(static_cast<unsigned char>(path.back())))
+                path.pop_back();
             bool found = false;
             for (const auto& p : temp_staging_paths_) {
                 if (p == path) { found = true; break; }
             }
             if (!found) temp_staging_paths_.push_back(path);
         }
-        pos += 5;
     }
 
     gtk_widget_set_sensitive(upload_download_btn_, TRUE);
