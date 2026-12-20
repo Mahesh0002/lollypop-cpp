@@ -50,6 +50,7 @@ Result<CatalogueDescriptor> HuggingFaceRepositoryClient::fetch_catalogue_descrip
         return Result<CatalogueDescriptor>::fail(classify_http(code, retry));
     }
     CatalogueDescriptor out;
+    out.key = "catalogue.sqlite";
     out.revision = res.value->header_value("etag");
     std::string cl = res.value->header_value("content-length");
     if (!cl.empty()) {
@@ -61,9 +62,10 @@ Result<CatalogueDescriptor> HuggingFaceRepositoryClient::fetch_catalogue_descrip
     return Result<CatalogueDescriptor>::ok(std::move(out));
 }
 Result<uint64_t> HuggingFaceRepositoryClient::download_catalogue(
-    const CatalogueDescriptor&, const std::string& destination,
+    const CatalogueDescriptor& descriptor, const std::string& destination,
     const CancellationToken& cancel) {
-    std::string url = repository_file_url("catalogue.sqlite");
+    auto key = descriptor.key.empty() ? std::string("catalogue.sqlite") : descriptor.key;
+    std::string url = repository_file_url(key);
     auto res = transport_.download_to_file(url, token(), destination, cancel);
     if (!res) return Result<uint64_t>::fail(res.error);
     return Result<uint64_t>::ok(res.value->bytes_written);

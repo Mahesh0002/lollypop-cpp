@@ -1,5 +1,8 @@
 #include "remote/s3_bucket_repository_client.hpp"
 #include "remote/s3_presigner.hpp"
+#include <filesystem>
+#include <fstream>
+#include <json.hpp>
 #include <utility>
 namespace lollypop {
 std::vector<std::string> S3BucketRepositoryClient::default_host_allowlist() {
@@ -52,23 +55,64 @@ Result<ResolvedFileUrl> S3BucketRepositoryClient::resolve_file(
 }
 Result<CatalogueDescriptor> S3BucketRepositoryClient::fetch_catalogue_descriptor(
     const CancellationToken& cancel) {
-    auto resolved = presign("catalogue.sqlite");
-    if (!resolved)
+    // O-P2/A: read manifests/current.json, then the referenced catalogue key.
+    auto manifest = presign("manifests/current.json");
+    if (!manifest)
         return Result<CatalogueDescriptor>::fail(RemoteErrorCode::AuthRequired,
                                                  "bucket credentials missing");
-    // HEAD is not usable with GET-presigned URLs (403, verified in spike);
-    // use a 1-byte range probe to learn the object size.
-    auto probe = transport_.probe_range(resolved->url, std::nullopt, 0, 0, cancel);
-    if (!probe) return Result<CatalogueDescriptor>::fail(probe.error);
+    std::error_code ec;
+    auto manifest_temp = std::filesystem::temp_directory_path() /
+                         "lollypop-cloud-manifest-current.json";
+    auto got = transport_.download_to_file(manifest->url, std::nullopt,
+                                           manifest_temp.string(), cancel);
+    if (!got && got.error.code == RemoteErrorCode::NotFound) {
+        // No manifest yet: fall back to the root catalogue.sqlite bridge
+        // (one-release bridge, O-P2/B). Size via 1-byte range probe.
+        auto resolved = presign("catalogue.sqlite");
+        if (!resolved)
+            return Result<CatalogueDescriptor>::fail(RemoteErrorCode::AuthRequired,
+                                                     "bucket credentials missing");
+        auto probe = transport_.probe_range(resolved->url, std::nullopt, 0, 0, cancel);
+        if (!probe)
+            return Result<CatalogueDescriptor>::fail(probe.error);
+        CatalogueDescriptor out;
+        out.key = "catalogue.sqlite";
+        out.revision.clear();
+        out.size = probe.value->total_size;
+        return Result<CatalogueDescriptor>::ok(std::move(out));
+    }
+    if (!got)
+        return Result<CatalogueDescriptor>::fail(got.error);
+    std::ifstream ifs(manifest_temp.string(), std::ios::binary);
+    std::string content((std::istreambuf_iterator<char>(ifs)),
+                        std::istreambuf_iterator<char>());
+    std::filesystem::remove(manifest_temp, ec);
+    nlohmann::json json;
+    try {
+        json = nlohmann::json::parse(content);
+    } catch (const std::exception& e) {
+        return Result<CatalogueDescriptor>::fail(
+            RemoteErrorCode::InvalidCatalogue,
+            "manifest is not valid JSON: " + std::string(e.what()));
+    }
+    if (!json.contains("catalogue_key") || !json["catalogue_key"].is_string())
+        return Result<CatalogueDescriptor>::fail(
+            RemoteErrorCode::InvalidCatalogue, "manifest missing catalogue_key");
     CatalogueDescriptor out;
-    out.size = probe.value->total_size;
-    out.revision.clear();
+    out.key = json["catalogue_key"].get<std::string>();
+    out.revision = std::to_string(json.value("generation", 0));
+    out.size = json.value("catalogue_size", 0u);
+    if (json.contains("catalogue_sha256") && json["catalogue_sha256"].is_string())
+        out.sha256 = json["catalogue_sha256"].get<std::string>();
     return Result<CatalogueDescriptor>::ok(std::move(out));
 }
+
 Result<uint64_t> S3BucketRepositoryClient::download_catalogue(
-    const CatalogueDescriptor&, const std::string& destination,
+    const CatalogueDescriptor& descriptor, const std::string& destination,
     const CancellationToken& cancel) {
-    auto resolved = presign("catalogue.sqlite");
+    auto key = descriptor.key.empty() ? std::string("catalogue.sqlite")
+                                      : descriptor.key;
+    auto resolved = presign(key);
     if (!resolved)
         return Result<uint64_t>::fail(RemoteErrorCode::AuthRequired,
                                       "bucket credentials missing");

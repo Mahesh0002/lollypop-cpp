@@ -21,7 +21,9 @@ struct ResolvedFileUrl {
     std::vector<std::string> redirect_hosts;
 };
 struct CatalogueDescriptor {
-    std::string revision;
+    std::string key;           // object key to download (O-P2/A: from manifests/current.json;
+                               // falls back to "catalogue.sqlite" for the one-release bridge)
+    std::string revision;      // generation/etag for comparison
     uint64_t size = 0;
     std::optional<std::string> sha256;
 };
