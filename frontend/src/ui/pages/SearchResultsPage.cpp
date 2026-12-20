@@ -479,6 +479,8 @@ void SearchResultsPage::on_upload_clicked() {
     upload_status_label_ = gtk_label_new("Ready — nothing saved locally");
     gtk_widget_add_css_class(upload_status_label_, "upload-status");
     gtk_label_set_xalign(GTK_LABEL(upload_status_label_), 0.0);
+    gtk_label_set_wrap(GTK_LABEL(upload_status_label_), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(upload_status_label_), PANGO_WRAP_WORD_CHAR);
     gtk_widget_set_hexpand(upload_status_label_, TRUE);
     gtk_widget_set_visible(upload_status_label_, TRUE);
     gtk_box_append(GTK_BOX(content), upload_status_label_);
