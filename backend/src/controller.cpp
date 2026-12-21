@@ -2972,6 +2972,8 @@ void BackendController::refresh_remote_catalogue() {
         if (result) {
             event.payload = RemoteCatalogueState{result.value.value()->revision(), true, {}};
         } else {
+            std::cerr << "BackendController: remote catalogue refresh failed: "
+                      << result.error.message << std::endl;
             event.payload = RemoteCatalogueState{{}, false, result.error.message};
         }
         EventBus::instance().publish_fifo(event);

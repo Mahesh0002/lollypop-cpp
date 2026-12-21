@@ -22,4 +22,18 @@ target_link_libraries(fetch_lyrics PRIVATE
     PkgConfig::LIBCURL
     Threads::Threads
 )
-add_subdirectory(stream_probe)
+
+# Cloud publisher: standalone CLI (decoupled from the desktop runtime).
+pkg_check_modules(CLOUD_PUBLISHER_DEPS QUIET IMPORTED_TARGET
+    sqlite3 glib-2.0 taglib libcurl)
+if(CLOUD_PUBLISHER_DEPS_FOUND)
+    add_subdirectory(cloud-publisher)
+endif()
+
+# stream_probe is standalone prototype tooling; do not hard-require GStreamer
+# dev packages for the main build.
+pkg_check_modules(GSTREAMER_STREAM_PROBE QUIET IMPORTED_TARGET
+    gstreamer-1.0 gstreamer-audio-1.0 gstreamer-pbutils-1.0)
+if(GSTREAMER_STREAM_PROBE_FOUND)
+    add_subdirectory(stream_probe)
+endif()

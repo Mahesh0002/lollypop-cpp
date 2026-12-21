@@ -17,7 +17,17 @@ std::optional<std::string> HuggingFaceRepositoryClient::token() const {
     return auth_ ? auth_->get_token() : std::nullopt;
 }
 std::string HuggingFaceRepositoryClient::repository_file_url(const std::string& path) const {
-    return "https://huggingface.co/datasets/" + repository_ + "/resolve/main/" + path;
+    std::string base;
+    if (repository_.rfind("https://", 0) == 0 ||
+        repository_.rfind("http://", 0) == 0) {
+        base = repository_;
+    } else if (repository_.rfind("buckets/", 0) == 0) {
+        base = "https://huggingface.co/" + repository_;
+    } else {
+        base = "https://huggingface.co/datasets/" + repository_;
+    }
+    while (!base.empty() && base.back() == '/') base.pop_back();
+    return base + "/resolve/main/" + path;
 }
 Result<ResolvedFileUrl> HuggingFaceRepositoryClient::resolve_file(
     const RepositoryFileRef& ref, const CancellationToken& cancel) {

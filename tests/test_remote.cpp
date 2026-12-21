@@ -149,6 +149,20 @@ TEST(RemoteUtil, HostAllowlist) {
     EXPECT_FALSE(host_allowed("https://example.com/x", allow));
 }
 
+TEST(HuggingFaceClient, BucketRepositoryUrls) {
+    HuggingFaceRepositoryClient bucket(
+        "https://huggingface.co/buckets/Lord731095/lollypop-cloud", nullptr);
+    EXPECT_EQ(bucket.repository_file_url("artwork/a.jpg"),
+              "https://huggingface.co/buckets/Lord731095/lollypop-cloud/resolve/main/artwork/a.jpg");
+    HuggingFaceRepositoryClient shorthand(
+        "buckets/Lord731095/lollypop-cloud/", nullptr);
+    EXPECT_EQ(shorthand.repository_file_url("catalogue.sqlite"),
+              "https://huggingface.co/buckets/Lord731095/lollypop-cloud/resolve/main/catalogue.sqlite");
+    HuggingFaceRepositoryClient dataset("lollypop/cloud-library", nullptr);
+    EXPECT_EQ(dataset.repository_file_url("catalogue.sqlite"),
+              "https://huggingface.co/datasets/lollypop/cloud-library/resolve/main/catalogue.sqlite");
+}
+
 TEST(RemoteUtil, RetryAfterAndClassification) {
     EXPECT_EQ(parse_retry_after("30"), 30);
     EXPECT_EQ(parse_retry_after("-5"), 0);

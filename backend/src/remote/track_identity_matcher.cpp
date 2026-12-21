@@ -69,9 +69,16 @@ std::optional<FlacStreamInfo> TrackIdentityMatcher::read_streaminfo(const std::s
 }
 std::string TrackIdentityMatcher::decoded_audio_md5(const std::string& path) {
     if (!gst_is_initialized()) gst_init(nullptr, nullptr);
-    std::string uri = "file://" + path;
+    // Escape backslashes and double-quotes so the path cannot break the
+    // gst_parse_launch element-description string.
+    std::string safe_path;
+    safe_path.reserve(path.size() + 2);
+    for (char c : path) {
+        if (c == '\\' || c == '"') safe_path += '\\';
+        safe_path += c;
+    }
     GstElement* pipeline = gst_parse_launch(
-        ("filesrc location=\"" + path + "\" ! decodebin ! audioconvert ! appsink name=sink").c_str(),
+        ("filesrc location=\"" + safe_path + "\" ! decodebin ! audioconvert ! appsink name=sink").c_str(),
         nullptr);
     if (!pipeline) return {};
     GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), "sink");
@@ -103,12 +110,14 @@ std::string TrackIdentityMatcher::decoded_audio_md5(const std::string& path) {
     std::string result;
     GstBus* bus = gst_element_get_bus(pipeline);
     bool done = false;
-    while (!done) {
+    bool error_seen = false;
+    while (!done && !error_seen) {
         GstMessage* msg = gst_bus_timed_pop_filtered(bus, 200 * GST_MSECOND,
                                                      static_cast<GstMessageType>(
                                                          GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
         if (msg) {
-            if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS) done = true;
+            if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) error_seen = true;
+            else done = true;  // EOS
             gst_message_unref(msg);
             break;
         }
@@ -123,6 +132,15 @@ std::string TrackIdentityMatcher::decoded_audio_md5(const std::string& path) {
             gst_sample_unref(sample);
         }
     }
+    if (error_seen) {
+        // A decode error means we cannot produce a trustworthy MD5: return
+        // empty rather than hashing a truncated decode.
+        gst_element_set_state(pipeline, GST_STATE_NULL);
+        gst_object_unref(bus);
+        gst_object_unref(sink);
+        gst_object_unref(pipeline);
+        return {};
+    }
     const gchar* digest = g_checksum_get_string(hasher.cs);
     if (digest) result = digest;
     g_checksum_free(hasher.cs);
@@ -130,7 +148,6 @@ std::string TrackIdentityMatcher::decoded_audio_md5(const std::string& path) {
     gst_object_unref(bus);
     gst_object_unref(sink);
     gst_object_unref(pipeline);
-    (void)uri;
     return result;
 }
 bool TrackIdentityMatcher::audio_md5_equal(const std::string& a, const std::string& b) {
@@ -167,21 +184,43 @@ MatchResult TrackIdentityMatcher::match_local_to_remote(const std::string& local
     }
     std::string local_md5 = info->audio_md5;
     std::string method = "flac-streaminfo-md5";
-    if (local_md5.empty() || remote.audio_md5.empty()) {
-        local_md5 = decoded_audio_md5(local_path);
-        method = "decoded-audio-md5";
-        if (local_md5.empty()) {
-            out.reason = "audio MD5 unavailable";
+    const bool have_local_md5 = !local_md5.empty();
+    const bool have_remote_md5 = !remote.audio_md5.empty();
+
+    if (have_local_md5 && have_remote_md5) {
+        if (!audio_md5_equal(local_md5, remote.audio_md5)) {
+            out.reason = "audio MD5 differs";
             return out;
         }
-    }
-    if (!audio_md5_equal(local_md5, remote.audio_md5)) {
-        out.reason = "audio MD5 differs";
+        out.matched = true;
+        out.method = method;
+        out.confidence = 0.99;
         return out;
     }
+
+    // One or both MD5s missing: fall back to decoded-audio MD5 when the local
+    // STREAMINFO MD5 is unavailable, then compare if both sides have an MD5.
+    if (!have_local_md5) {
+        local_md5 = decoded_audio_md5(local_path);
+        method = "decoded-audio-md5";
+    }
+    if (!local_md5.empty() && have_remote_md5) {
+        if (!audio_md5_equal(local_md5, remote.audio_md5)) {
+            out.reason = "audio MD5 differs";
+            return out;
+        }
+        out.matched = true;
+        out.method = method;
+        out.confidence = 0.90;
+        return out;
+    }
+
+    // Neither side offers a usable MD5: rely on the audio-property check
+    // already performed above. Lower confidence since audio identity cannot
+    // be verified by hash.
     out.matched = true;
-    out.method = method;
-    out.confidence = 0.99;
+    out.method = "audio-properties";
+    out.confidence = 0.70;
     return out;
 }
 }  // namespace lollypop

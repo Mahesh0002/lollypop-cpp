@@ -11,6 +11,8 @@
 #pragma once
 
 #include <gtk/gtk.h>
+#include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -65,15 +67,14 @@ private:
     GtkWidget* upload_download_btn_ = nullptr;
     GtkWidget* upload_publish_btn_ = nullptr;
 
-    // Temp staging paths (downloaded to temp, never to ~/Music)
-    std::vector<std::string> temp_staging_paths_;
     std::string pending_upload_query_;
     bool pending_upload_album_ = false;
 
-    // Temporary state for idle callbacks from background threads
-    std::string idle_out_;
-    std::string idle_err_;
-    int idle_exit_code_ = 0;
+    // Upload job generation: lets a stale idle callback (from a job started
+    // before the dialog was closed/re-opened) detect that it no longer
+    // applies to the current dialog.
+    std::atomic<uint64_t> upload_job_generation_{0};
+    guint upload_idle_source_id_ = 0;
 
     MainWindow* main_window_;
     ILibraryService* library_service_;
@@ -104,14 +105,15 @@ private:
     void on_search_activated();
     void on_upload_clicked();
     void on_upload_download();
-    void on_upload_publish();
     void on_upload_download_finished(const std::string& out,
                                      const std::string& err, int exit_code);
-    void on_upload_publish_finished(const std::string& out,
-                                    const std::string& err, int exit_code);
     void on_upload_response(int response_id);
     void run_upload_command(const std::vector<std::string>& args,
                             std::string& out, std::string& err, int& exit_code);
+    void run_upload_command_popen(
+        const std::vector<std::string>& args,
+        std::string& out, std::string& err, int& exit_code,
+        const std::function<void(const std::string&)>& on_output = {});
     void append_upload_log(const std::string& text);
 };
 

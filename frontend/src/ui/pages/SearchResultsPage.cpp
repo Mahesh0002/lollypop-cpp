@@ -36,6 +36,33 @@ void free_search_result(gpointer data) {
     delete static_cast<SearchResultPayload*>(data);
 }
 
+enum class UploadJobKind { Download };
+
+struct UploadJobPayload {
+    std::shared_ptr<bool> alive;
+    SearchResultsPage* page;
+    uint64_t job_generation;
+    UploadJobKind kind;
+    std::string out;
+    std::string err;
+    int exit_code = 0;
+};
+
+void free_upload_job(gpointer data) {
+    delete static_cast<UploadJobPayload*>(data);
+}
+
+struct UploadLogPayload {
+    std::shared_ptr<bool> alive;
+    SearchResultsPage* page;
+    uint64_t job_generation;
+    std::string line;
+};
+
+void free_upload_log(gpointer data) {
+    delete static_cast<UploadLogPayload*>(data);
+}
+
 } // namespace
 
 SearchResultsPage::SearchResultsPage(MainWindow* main_window,
@@ -388,8 +415,13 @@ std::string venv_python() {
     return extension_dir() + "/.venv/bin/python";
 }
 
-std::string download_script() {
-    return extension_dir() + "/backend/download.py";
+std::string upload_python() {
+    std::string python = venv_python();
+    return g_file_test(python.c_str(), G_FILE_TEST_EXISTS) ? python : "python3";
+}
+
+std::string push_media_check_script() {
+    return extension_dir() + "/scripts/push_media_check.py";
 }
 
 } // namespace
@@ -450,8 +482,8 @@ void SearchResultsPage::on_upload_clicked() {
     gtk_widget_set_visible(upload_album_check_, TRUE);
     gtk_box_append(GTK_BOX(content), upload_album_check_);
 
-    // --- Download button ---
-    upload_download_btn_ = gtk_button_new_with_label("Download Locally");
+    // --- Upload button (combined download + publish to cloud) ---
+    upload_download_btn_ = gtk_button_new_with_label("Upload to Cloud");
     gtk_widget_add_css_class(upload_download_btn_, "upload-download-btn");
     gtk_widget_set_hexpand(upload_download_btn_, TRUE);
     gtk_widget_set_visible(upload_download_btn_, TRUE);
@@ -463,18 +495,12 @@ void SearchResultsPage::on_upload_clicked() {
                      this);
     gtk_box_append(GTK_BOX(content), upload_download_btn_);
 
-    // --- Publish button ---
-    upload_publish_btn_ = gtk_button_new_with_label("Publish to Cloud (HF)");
+    // --- Publish button (no-op now: upload publishes directly) ---
+    upload_publish_btn_ = gtk_button_new_with_label("Published to Cloud");
     gtk_widget_add_css_class(upload_publish_btn_, "upload-publish-btn");
     gtk_widget_set_hexpand(upload_publish_btn_, TRUE);
     gtk_widget_set_sensitive(upload_publish_btn_, FALSE);
     gtk_widget_set_visible(upload_publish_btn_, TRUE);
-    g_signal_connect(upload_publish_btn_, "clicked",
-                     G_CALLBACK(+[](GtkButton*, gpointer user_data) {
-                         auto* self = static_cast<SearchResultsPage*>(user_data);
-                         self->on_upload_publish();
-                     }),
-                     this);
     gtk_box_append(GTK_BOX(content), upload_publish_btn_);
 
     // --- Status label ---
@@ -499,9 +525,17 @@ void SearchResultsPage::on_upload_response(int response_id) {
         upload_status_label_ = nullptr;
         upload_download_btn_ = nullptr;
         upload_publish_btn_ = nullptr;
-        temp_staging_paths_.clear();
         pending_upload_query_.clear();
         pending_upload_album_ = false;
+        // Invalidate any in-flight upload job so its queued log/finish
+        // callbacks cannot touch a later dialog instance.
+        ++upload_job_generation_;
+        // A stale upload idle must not run against the (now-null) dialog
+        // widgets once the dialog is closed.
+        if (upload_idle_source_id_ != 0) {
+            g_source_remove(upload_idle_source_id_);
+            upload_idle_source_id_ = 0;
+        }
     }
 }
 
@@ -527,11 +561,14 @@ void SearchResultsPage::run_upload_command(const std::vector<std::string>& args,
     gchar* stdout_str = nullptr;
     gchar* stderr_str = nullptr;
     gint status = 0;
+    GError* error = nullptr;
 
+    // Spawn with absolute paths (no PATH search needed); capture GError so we
+    // can report *why* spawning failed instead of a generic 127.
     gboolean ok = g_spawn_sync(nullptr, argv.data(), nullptr,
                                static_cast<GSpawnFlags>(G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD),
                                nullptr, nullptr,
-                               &stdout_str, &stderr_str, &status, nullptr);
+                               &stdout_str, &stderr_str, &status, &error);
 
     if (ok) {
         out = stdout_str ? stdout_str : "";
@@ -541,9 +578,60 @@ void SearchResultsPage::run_upload_command(const std::vector<std::string>& args,
         g_free(stderr_str);
     } else {
         out = "";
-        err = "failed to spawn process";
+        err = error ? error->message : "failed to spawn process";
+        g_error_free(error);
         exit_code = 127;
     }
+}
+
+void SearchResultsPage::run_upload_command_popen(
+    const std::vector<std::string>& args,
+    std::string& out, std::string& err, int& exit_code,
+    const std::function<void(const std::string&)>& on_output) {
+    // Build a shell command string (popen uses /bin/sh -c, so PATH resolution
+    // works reliably even when launched from the desktop environment).
+    // Always single-quote every argument: Apple Music URLs contain '&' and
+    // other shell metacharacters.
+    std::string cmd;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (i > 0) cmd += " ";
+        const std::string& a = args[i];
+        std::string escaped;
+        for (char c : a) {
+            if (c == '\'') escaped += "'\\''";
+            else escaped += c;
+        }
+        cmd += "'" + escaped + "'";
+    }
+    cmd += " 2>&1";
+
+    FILE* pipe = popen(cmd.c_str(), "r");
+    if (!pipe) {
+        out = "";
+        err = "failed to spawn process";
+        exit_code = 127;
+        return;
+    }
+
+    char buffer[4096];
+    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+        std::string line(buffer);
+        out += line;
+        if (on_output) {
+            while (!line.empty() &&
+                   (line.back() == '\n' || line.back() == '\r')) {
+                line.pop_back();
+            }
+            if (!line.empty()) on_output(line);
+        }
+    }
+    int rc = pclose(pipe);
+    if (WIFEXITED(rc)) {
+        exit_code = WEXITSTATUS(rc);
+    } else {
+        exit_code = 1;
+    }
+    err.clear(); // stderr merged into out via "2>&1"
 }
 
 void SearchResultsPage::on_upload_download() {
@@ -567,143 +655,99 @@ void SearchResultsPage::on_upload_download() {
 
     gtk_widget_set_sensitive(upload_download_btn_, FALSE);
     gtk_widget_set_sensitive(upload_publish_btn_, FALSE);
-    append_upload_log("Downloading to temp (never saved locally): " + query);
+    append_upload_log("Uploading to cloud (RAM-only): " + query);
 
-    // Run download in a background thread so the UI stays responsive.
+    // Run upload in a background thread so the UI stays responsive.
+    // push_media_check --rm stages one FLAC at a time in RAM (/tmp on Arch),
+    // uploads it with a hash-verified key, then deletes that track's staging
+    // dir immediately — peak RAM is one track, not the whole playlist.
     auto* self = this;
     std::string query_copy = query;
     bool album_mode = pending_upload_album_;
-    std::thread([self, query_copy, album_mode]() {
-        // Download to a temp staging directory -- never to ~/Music.
-        // --no-organize keeps files in temp staging; they are not moved
-        // to ORGANIZED_MUSIC_DIR.
+    std::shared_ptr<bool> alive = alive_;
+    uint64_t job_generation = ++upload_job_generation_;
+    std::thread([self, query_copy, album_mode, alive, job_generation]() {
         std::vector<std::string> args;
-        args.push_back(venv_python());
-        args.push_back(download_script());
-        args.push_back("--no-organize");
+        args.push_back(upload_python());
+        args.push_back(push_media_check_script());
+        args.push_back("--rm");
         if (album_mode) {
-            args.push_back("--album");
+            args.push_back("album");
         }
         args.push_back(query_copy);
 
+        auto on_output = [self, alive, job_generation](const std::string& line) {
+            auto* log_payload = new UploadLogPayload{
+                alive, self, job_generation, line};
+            g_idle_add_full(
+                G_PRIORITY_DEFAULT_IDLE,
+                [](gpointer data) -> gboolean {
+                    auto* p = static_cast<UploadLogPayload*>(data);
+                    if (!p->alive || !*p->alive ||
+                        p->job_generation != p->page->upload_job_generation_) {
+                        return G_SOURCE_REMOVE;
+                    }
+                    p->page->append_upload_log(p->line);
+                    return G_SOURCE_REMOVE;
+                },
+                log_payload, free_upload_log);
+        };
+
         std::string out, err;
         int exit_code = 0;
-        self->run_upload_command(args, out, err, exit_code);
+        self->run_upload_command_popen(args, out, err, exit_code, on_output);
 
-        // Marshal back to the main thread to update the UI.
-        self->idle_out_ = out;
-        self->idle_err_ = err;
-        self->idle_exit_code_ = exit_code;
-        g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
+        // Marshal results into a heap payload (copied by value) so the idle
+        // callback never races on shared members or touches a torn-down page.
+        auto* payload = new UploadJobPayload{
+            alive, self, job_generation, UploadJobKind::Download,
+            std::move(out), std::move(err), exit_code};
+        self->upload_idle_source_id_ = g_idle_add_full(
+            G_PRIORITY_DEFAULT_IDLE,
             [](gpointer data) -> gboolean {
-                auto* s = static_cast<SearchResultsPage*>(data);
-                s->on_upload_download_finished(s->idle_out_, s->idle_err_,
-                                                s->idle_exit_code_);
+                auto* p = static_cast<UploadJobPayload*>(data);
+                if (!p->alive || !*p->alive ||
+                    p->job_generation != p->page->upload_job_generation_) {
+                    return G_SOURCE_REMOVE;
+                }
+                p->page->upload_idle_source_id_ = 0;
+                p->page->on_upload_download_finished(p->out, p->err,
+                                                     p->exit_code);
                 return G_SOURCE_REMOVE;
             },
-            self, nullptr);
+            payload, free_upload_job);
     }).detach();
 }
 
 void SearchResultsPage::on_upload_download_finished(const std::string& out,
                                                      const std::string& err,
                                                      int exit_code) {
-    append_upload_log("Download exit code: " + std::to_string(exit_code));
-    if (!out.empty()) append_upload_log("STDOUT:\n" + out);
-    if (!err.empty()) append_upload_log("STDERR:\n" + err);
+    (void)out;
+    (void)err; // output was streamed to the dialog as it arrived
+    append_upload_log("Upload exit code: " + std::to_string(exit_code));
 
-    // Parse temp staging paths from the download output.
-    // download.py prints "FILE: /path/to/file.flac" for each downloaded file.
-    temp_staging_paths_.clear();
-    std::istringstream iss(out);
-    std::string line;
-    while (std::getline(iss, line)) {
-        const std::string prefix = "FILE: ";
-        if (line.rfind(prefix, 0) == 0) {
-            std::string path = line.substr(prefix.size());
-            // Trim trailing whitespace
-            while (!path.empty() && std::isspace(static_cast<unsigned char>(path.back())))
-                path.pop_back();
-            bool found = false;
-            for (const auto& p : temp_staging_paths_) {
-                if (p == path) { found = true; break; }
-            }
-            if (!found) temp_staging_paths_.push_back(path);
-        }
-    }
-
-    gtk_widget_set_sensitive(upload_download_btn_, TRUE);
-
-    if (exit_code == 0 && !temp_staging_paths_.empty()) {
-        gtk_widget_set_sensitive(upload_publish_btn_, TRUE);
-        append_upload_log("Download complete to temp staging. " +
-                          std::to_string(temp_staging_paths_.size()) +
-                          " file(s) ready to publish to cloud.");
-        append_upload_log("Nothing saved to ~/Music — files are in temp only.");
-    } else if (exit_code != 0) {
-        append_upload_log("Download failed or produced no files.");
-    }
-}
-
-void SearchResultsPage::on_upload_publish() {
-    if (temp_staging_paths_.empty()) return;
-
-    gtk_widget_set_sensitive(upload_publish_btn_, FALSE);
-    append_upload_log("Publishing " +
-                      std::to_string(temp_staging_paths_.size()) +
-                      " file(s) directly to Hugging Face bucket...");
-
-    // Run publish in a background thread so the UI stays responsive.
-    auto* self = this;
-    std::vector<std::string> paths_copy = temp_staging_paths_;
-    std::thread([self, paths_copy]() {
-        std::vector<std::string> args;
-        args.push_back(venv_python());
-        args.push_back(download_script());
-        args.push_back("publish");
-        args.push_back("--publish");
-        for (const auto& p : paths_copy) {
-            args.push_back(p);
-        }
-
-        std::string out, err;
-        int exit_code = 0;
-        self->run_upload_command(args, out, err, exit_code);
-
-        self->idle_out_ = out;
-        self->idle_err_ = err;
-        self->idle_exit_code_ = exit_code;
-        g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
-            [](gpointer data) -> gboolean {
-                auto* s = static_cast<SearchResultsPage*>(data);
-                s->on_upload_publish_finished(s->idle_out_, s->idle_err_,
-                                               s->idle_exit_code_);
-                return G_SOURCE_REMOVE;
-            },
-            self, nullptr);
-    }).detach();
-}
-
-void SearchResultsPage::on_upload_publish_finished(const std::string& out,
-                                                    const std::string& err,
-                                                    int exit_code) {
-    append_upload_log("Publish exit code: " + std::to_string(exit_code));
-    if (!out.empty()) append_upload_log("STDOUT:\n" + out);
-    if (!err.empty()) append_upload_log("STDERR:\n" + err);
-
+    // push_media_check --rm streams each track: RAM staging, hash-verified
+    // upload, immediate cleanup — nothing saved locally.
     if (exit_code == 0) {
-        append_upload_log("Publish complete! Files uploaded directly to HF bucket.");
-        append_upload_log("Temp staging files cleaned up — nothing saved locally.");
-        // Refresh search results to show newly published cloud tracks
-        if (!current_query_.empty()) {
-            search(current_query_, ++current_generation_);
+        append_upload_log("Upload complete! File(s) uploaded directly to HF bucket.");
+        append_upload_log("Temp staging cleaned up — nothing saved locally.");
+        // Refresh search results to show newly published cloud tracks.
+        // Prefer the active search; if none, use a text query typed into the
+        // upload dialog (URLs themselves are not meaningful search terms).
+        std::string refresh_query = current_query_;
+        if (refresh_query.empty() && !pending_upload_query_.empty() &&
+            pending_upload_query_.find("://") == std::string::npos &&
+            pending_upload_query_.rfind("www.", 0) != 0) {
+            refresh_query = pending_upload_query_;
         }
-        // Clear temp staging list after successful publish
-        temp_staging_paths_.clear();
-        gtk_widget_set_sensitive(upload_publish_btn_, FALSE);
+        if (!refresh_query.empty()) {
+            search(refresh_query, ++current_generation_);
+        }
     } else {
-        append_upload_log("Publish failed. Temp files may still exist locally.");
-        gtk_widget_set_sensitive(upload_publish_btn_, TRUE);
+        append_upload_log("Upload failed. See log above.");
+    }
+    if (upload_download_btn_) {
+        gtk_widget_set_sensitive(upload_download_btn_, TRUE);
     }
 }
 
@@ -720,7 +764,8 @@ void SearchResultsPage::on_search_activated() {
     }
     size_t end = query.find_last_not_of(" \t\r\n");
     query = query.substr(start, end - start + 1);
-    if (query == current_query_) return;
+    // Always (re)search on explicit activation: clearing and retyping the same
+    // term must run the query again instead of leaving a stale empty state.
     search(query, ++current_generation_);
 }
 

@@ -2,8 +2,10 @@
 #include "remote/remote_util.hpp"
 #include "remote/track_identity_matcher.hpp"
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <utility>
+#include <vector>
 namespace lollypop {
 RemoteLibraryService::RemoteLibraryService(StorageManager* storage,
                                            std::filesystem::path data_root,
@@ -240,21 +242,47 @@ std::vector<Track> RemoteLibraryService::search_tracks(const std::string& query)
 
 std::string RemoteLibraryService::prefetch_artwork(
     const RemoteTrackInfo& info, const CancellationToken& cancel) {
-    if (!repository_ || !cache_ || !catalogue_) return {};
-    auto art_file = catalogue_->get_file(info.artwork_sha256);
-    if (!art_file || art_file->repository_path.empty()) return {};
+    if (!repository_ || !cache_ || info.artwork_sha256.empty()) return {};
     // Reuse artwork already in the remote media cache.
     if (auto cached = cache_->cached_path(info.artwork_sha256)) return *cached;
-    // Resolve + download the artwork object (HF redirect or S3 presign).
-    RepositoryFileRef ref;
-    ref.path = art_file->repository_path;
-    ref.sha256 = info.artwork_sha256;
-    auto temp = cache_->temp_path_for(info.artwork_sha256);
-    auto downloaded = repository_->download_file(ref, temp.string(), cancel, {});
-    if (!downloaded) return {};
-    auto admitted = cache_->admit_file(temp.string(), info.artwork_sha256, art_file->size);
-    if (!admitted) return {};
-    return *admitted.value;
+
+    std::vector<std::pair<std::string, uint64_t>> candidates;
+    auto add_candidate = [&](const std::string& path, uint64_t expected_size) {
+        if (path.empty()) return;
+        for (const auto& existing : candidates) {
+            if (existing.first == path) return;
+        }
+        candidates.emplace_back(path, expected_size);
+    };
+
+    if (auto art_file = catalogue_->get_file(info.artwork_sha256);
+        art_file && !art_file->repository_path.empty()) {
+        add_candidate(art_file->repository_path, art_file->size);
+    }
+    // Older catalogues have no artwork files row even though the publisher
+    // uploaded the object under artwork/<sha>.<ext>. Fall back to the
+    // convention; admit_file still enforces SHA-256 verification.
+    add_candidate("artwork/" + info.artwork_sha256 + ".jpg", 0);
+    add_candidate("artwork/" + info.artwork_sha256 + ".png", 0);
+    add_candidate("artwork/" + info.artwork_sha256 + ".webp", 0);
+
+    for (const auto& [path, expected_size] : candidates) {
+        RepositoryFileRef ref;
+        ref.path = path;
+        ref.sha256 = info.artwork_sha256;
+        auto temp = cache_->temp_path_for(info.artwork_sha256);
+        std::error_code ec;
+        std::filesystem::remove(temp, ec);
+        auto downloaded = repository_->download_file(ref, temp.string(), cancel, {});
+        if (!downloaded) {
+            std::filesystem::remove(temp, ec);
+            continue;
+        }
+        auto admitted = cache_->admit_file(temp.string(), info.artwork_sha256,
+                                           expected_size);
+        if (admitted) return *admitted.value;
+    }
+    return {};
 }
 
 std::vector<Track> RemoteLibraryService::get_all_remote_tracks(int limit) {

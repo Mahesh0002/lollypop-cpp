@@ -49,6 +49,7 @@
     --text-tertiary: var(--n-400);
     --text-quaternary: var(--n-500);
     --text-disabled: var(--n-550);
+    --text-inverse: var(--accent-on);
 
     --border-subtle: var(--n-700);
     --border-strong: var(--n-600);
