@@ -16,7 +16,6 @@
 
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -79,7 +78,8 @@ private:
                               std::vector<uint8_t>& out);
     bool fetch_chunk_from_cloud(size_t chunk_index,
                                 std::vector<uint8_t>& out,
-                                const CancellationToken& cancel);
+                                const CancellationToken& cancel,
+                                bool& eof);
     bool store_chunk_in_ram(size_t chunk_index,
                             const std::vector<uint8_t>& data);
 
@@ -91,8 +91,6 @@ private:
     RemoteMediaRamCache* ram_cache_ = nullptr;
     RemoteMediaCache* disk_cache_ = nullptr;
     RemoteMediaTransport* transport_ = nullptr;
-
-    mutable std::mutex mutex_;  // protects bearer-token state if any
 };
 
 } // namespace lollypop

@@ -472,6 +472,7 @@ private:
     std::atomic<uint64_t> load_request_generation_{0};
     uint64_t active_engine_request_ = 0;
     bool stats_recorded_for_request_ = false;
+    bool history_recorded_for_request_ = false;
     mutable std::mutex remote_cancel_mutex_;
     CancellationToken current_remote_cancel_;
     std::vector<BufferingProgressCallback> buffering_progress_callbacks_;

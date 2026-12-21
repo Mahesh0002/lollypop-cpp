@@ -49,7 +49,8 @@ uint64_t CachedCloudSource::chunk_start_byte(size_t chunk_index) const {
 uint64_t CachedCloudSource::chunk_end_byte(size_t chunk_index) const {
     uint64_t start = chunk_start_byte(chunk_index);
     uint64_t end = start + chunk_size_ - 1;
-    if (end >= total_size_) end = total_size_ - 1;
+    // total_size_ == 0 means unknown length (stream until EOF).
+    if (total_size_ > 0 && end >= total_size_) end = total_size_ - 1;
     return end;
 }
 
@@ -79,15 +80,32 @@ bool CachedCloudSource::read_chunk_from_disk(size_t chunk_index,
     file.seekg(static_cast<std::streamoff>(start));
     if (!file) return false;
 
+    // For unknown total size, clamp to actual file size.
+    if (total_size_ == 0) {
+        file.seekg(0, std::ios::end);
+        std::streamoff file_size = file.tellg();
+        if (file_size < 0 || static_cast<uint64_t>(file_size) <= start) return false;
+        uint64_t available = static_cast<uint64_t>(file_size) - start;
+        if (len > available) len = available;
+        file.seekg(static_cast<std::streamoff>(start));
+    }
+
     out.resize(static_cast<size_t>(len));
     file.read(reinterpret_cast<char*>(out.data()),
               static_cast<std::streamsize>(len));
-    return static_cast<size_t>(file.gcount()) == out.size();
+    const auto got = static_cast<size_t>(file.gcount());
+    if (got == 0) return false;
+    out.resize(got);
+    // For known size require full chunk; for unknown size accept partial (EOF).
+    if (total_size_ > 0) return got == static_cast<size_t>(len);
+    return true;
 }
 
 bool CachedCloudSource::fetch_chunk_from_cloud(size_t chunk_index,
                                                std::vector<uint8_t>& out,
-                                               const CancellationToken& cancel) {
+                                               const CancellationToken& cancel,
+                                               bool& eof) {
+    eof = false;
     if (!transport_ || stream_url_.empty()) return false;
     if (cancel.cancelled()) return false;
 
@@ -97,6 +115,12 @@ bool CachedCloudSource::fetch_chunk_from_cloud(size_t chunk_index,
     auto res = transport_->download_range(stream_url_, std::nullopt, start, end,
                                           cancel);
     if (!res) {
+        // A 416 means the requested range starts at/after the object's end.
+        // For an unknown-length object this is a clean EOF signal.
+        if (res.error.http_status == 416) {
+            eof = true;
+            return false;
+        }
         std::cerr << "CachedCloudSource: cloud fetch failed for chunk "
                   << chunk_index << ": " << res.error.message << std::endl;
         return false;
@@ -114,10 +138,12 @@ bool CachedCloudSource::store_chunk_in_ram(size_t chunk_index,
 
 ChunkSource CachedCloudSource::source_at(
     uint64_t offset) const {
-    if (offset >= total_size_) return ChunkSource::Missing;
+    if (total_size_ > 0 && offset >= total_size_) return ChunkSource::Missing;
     size_t chunk_index = chunk_index_for(offset);
     if (ram_cache_ && ram_cache_->get(content_id_, chunk_index).has_value())
         return ChunkSource::Ram;
+    // Disk cache is a whole-file cache; only report Disk when the full object
+    // is known-cached (range reads are served from that file).
     if (disk_cache_ && disk_cache_->is_cached(content_id_))
         return ChunkSource::Disk;
     return ChunkSource::Cloud;
@@ -126,11 +152,12 @@ ChunkSource CachedCloudSource::source_at(
 ReadResult CachedCloudSource::read_at(
     uint64_t offset, uint64_t length, std::vector<uint8_t>& buffer) {
     ReadResult result;
-    if (offset >= total_size_) {
+    if (total_size_ > 0 && offset >= total_size_) {
         result.eof = true;
         return result;
     }
-    uint64_t remaining = total_size_ - offset;
+    const uint64_t remaining =
+        (total_size_ > 0) ? (total_size_ - offset) : length;
     uint64_t to_read = std::min(length, remaining);
     buffer.clear();
     buffer.reserve(static_cast<size_t>(to_read));
@@ -151,48 +178,57 @@ ReadResult CachedCloudSource::read_at(
 
         // Try RAM first.
         std::vector<uint8_t> chunk_data;
-        if (read_chunk_from_ram(chunk_index, chunk_data)) {
-            // chunk_data covers [chunk_start, chunk_end]; we need
-            // [cur_offset, cur_offset + take).
-            size_t within_chunk =
-                static_cast<size_t>(cur_offset - chunk_start);
-            buffer.insert(buffer.end(),
-                          chunk_data.begin() + within_chunk,
-                          chunk_data.begin() + within_chunk + take);
-            read_so_far += take;
-            continue;
+        bool got_chunk = read_chunk_from_ram(chunk_index, chunk_data);
+        if (!got_chunk) {
+            // Try disk cache (full-file cache only).
+            if (read_chunk_from_disk(chunk_index, chunk_data)) {
+                store_chunk_in_ram(chunk_index, chunk_data); // promote to RAM
+                got_chunk = true;
+            }
+        }
+        if (!got_chunk) {
+            // Fetch from cloud.
+            bool fetch_eof = false;
+            if (fetch_chunk_from_cloud(chunk_index, chunk_data, cancel,
+                                       fetch_eof)) {
+                store_chunk_in_ram(chunk_index, chunk_data);
+                got_chunk = true;
+            } else if (fetch_eof) {
+                result.bytes_read = read_so_far;
+                result.eof = true;
+                return result;
+            }
+        }
+        if (!got_chunk) {
+            // All sources failed: stop here.
+            break;
         }
 
-        // Try disk cache.
-        if (read_chunk_from_disk(chunk_index, chunk_data)) {
-            store_chunk_in_ram(chunk_index, chunk_data); // promote to RAM
-            size_t within_chunk =
-                static_cast<size_t>(cur_offset - chunk_start);
-            buffer.insert(buffer.end(),
-                          chunk_data.begin() + within_chunk,
-                          chunk_data.begin() + within_chunk + take);
-            read_so_far += take;
-            continue;
+        size_t within_chunk =
+            static_cast<size_t>(cur_offset - chunk_start);
+        if (within_chunk >= chunk_data.size()) break;
+        size_t available = chunk_data.size() - within_chunk;
+        size_t n = static_cast<size_t>(std::min<uint64_t>(take, available));
+        if (n == 0) break;
+        buffer.insert(buffer.end(),
+                      chunk_data.begin() + static_cast<std::ptrdiff_t>(within_chunk),
+                      chunk_data.begin() + static_cast<std::ptrdiff_t>(within_chunk + n));
+        read_so_far += n;
+        // Short read means EOF (unknown total size) or truncated source.
+        if (n < take) {
+            result.bytes_read = read_so_far;
+            result.eof = true;
+            return result;
         }
-
-        // Fetch from cloud.
-        if (fetch_chunk_from_cloud(chunk_index, chunk_data, cancel)) {
-            store_chunk_in_ram(chunk_index, chunk_data);
-            size_t within_chunk =
-                static_cast<size_t>(cur_offset - chunk_start);
-            buffer.insert(buffer.end(),
-                          chunk_data.begin() + within_chunk,
-                          chunk_data.begin() + within_chunk + take);
-            read_so_far += take;
-            continue;
-        }
-
-        // All sources failed: stop here.
-        break;
     }
 
     result.bytes_read = read_so_far;
-    result.eof = (read_so_far == to_read && offset + to_read >= total_size_);
+    if (total_size_ > 0) {
+        result.eof = (offset + read_so_far >= total_size_);
+    } else {
+        // Unknown size: EOF when we could not satisfy the requested read.
+        result.eof = (read_so_far < to_read);
+    }
     return result;
 }
 

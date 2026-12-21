@@ -73,6 +73,7 @@ SearchResultsPage::SearchResultsPage(MainWindow* main_window,
 }
 
 SearchResultsPage::~SearchResultsPage() {
+    cancel_debounce();
     *alive_ = false;
     // FE-4: wait out any in-flight detached search (it holds g_search_mutex
     // while calling library_service_) so the service cannot be torn down
