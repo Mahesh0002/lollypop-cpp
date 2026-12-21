@@ -42,10 +42,15 @@ bool RemoteMediaCache::initialize() {
     sqlite3_exec(db_, "PRAGMA journal_mode = WAL;", nullptr, nullptr, nullptr);
     const char* schema =
         "CREATE TABLE IF NOT EXISTS entries (sha256 TEXT PRIMARY KEY, size INTEGER NOT NULL,"
-        " path TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL);"
+        " path TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL,"
+        " expires_at INTEGER NOT NULL DEFAULT 0);"
         "CREATE TABLE IF NOT EXISTS pins (sha256 TEXT NOT NULL, reason TEXT NOT NULL, owner TEXT NOT NULL,"
         " PRIMARY KEY (sha256, reason, owner));";
-    return sqlite3_exec(db_, schema, nullptr, nullptr, nullptr) == SQLITE_OK;
+    if (sqlite3_exec(db_, schema, nullptr, nullptr, nullptr) != SQLITE_OK) {
+        sqlite3_close(db_); db_ = nullptr;
+        return false;
+    }
+    return migrate_ttl_columns_locked();
 }
 void RemoteMediaCache::shutdown() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -54,12 +59,32 @@ void RemoteMediaCache::shutdown() {
 bool RemoteMediaCache::exec_sql(const char* sql) {
     return db_ && sqlite3_exec(db_, sql, nullptr, nullptr, nullptr) == SQLITE_OK;
 }
+
+bool RemoteMediaCache::migrate_ttl_columns_locked() {
+    // Add expires_at column to existing entries tables that lack it.
+    if (!db_) return false;
+    // Check if column already exists.
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(db_, "SELECT expires_at FROM entries LIMIT 1;",
+                           -1, &stmt, nullptr) != SQLITE_OK) {
+        // Column missing; add it.
+        const char* alter =
+            "ALTER TABLE entries ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0;";
+        return sqlite3_exec(db_, alter, nullptr, nullptr, nullptr) == SQLITE_OK;
+    }
+    sqlite3_finalize(stmt);
+    return true;
+}
 void RemoteMediaCache::set_cache_limit(uint64_t bytes) { limit_.store(bytes); }
 uint64_t RemoteMediaCache::usage_locked() const {
     if (!db_) return 0;
     sqlite3_stmt* stmt;
-    if (sqlite3_prepare_v2(db_, "SELECT COALESCE(SUM(size),0) FROM entries WHERE state='complete';",
+    int64_t now = now_s();
+    if (sqlite3_prepare_v2(db_,
+                           "SELECT COALESCE(SUM(size),0) FROM entries "
+                           "WHERE state='complete' AND (expires_at = 0 OR expires_at > ?);",
                            -1, &stmt, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_int64(stmt, 1, now);
     uint64_t total = 0;
     if (sqlite3_step(stmt) == SQLITE_ROW) total = static_cast<uint64_t>(sqlite3_column_int64(stmt, 0));
     sqlite3_finalize(stmt);
@@ -79,9 +104,13 @@ uint64_t RemoteMediaCache::get_cached_size(const std::string& sha256) const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_) return 0;
     sqlite3_stmt* stmt;
-    if (sqlite3_prepare_v2(db_, "SELECT size FROM entries WHERE sha256=? AND state='complete';",
+    int64_t now = now_s();
+    if (sqlite3_prepare_v2(db_,
+                           "SELECT size FROM entries WHERE sha256=? AND state='complete' "
+                           "AND (expires_at = 0 OR expires_at > ?);",
                            -1, &stmt, nullptr) != SQLITE_OK) return 0;
     sqlite3_bind_text(stmt, 1, lower_str(sha256).c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 2, now);
     uint64_t out = 0;
     if (sqlite3_step(stmt) == SQLITE_ROW) out = static_cast<uint64_t>(sqlite3_column_int64(stmt, 0));
     sqlite3_finalize(stmt);
@@ -91,16 +120,20 @@ std::optional<std::string> RemoteMediaCache::cached_path(const std::string& sha2
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_) return std::nullopt;
     sqlite3_stmt* stmt;
-    if (sqlite3_prepare_v2(db_, "SELECT path FROM entries WHERE sha256=? AND state='complete';",
+    if (sqlite3_prepare_v2(db_, "SELECT path, expires_at FROM entries WHERE sha256=? AND state='complete';",
                            -1, &stmt, nullptr) != SQLITE_OK) return std::nullopt;
     sqlite3_bind_text(stmt, 1, lower_str(sha256).c_str(), -1, SQLITE_TRANSIENT);
     std::optional<std::string> out;
+    int64_t expires_at = 0;
     if (sqlite3_step(stmt) == SQLITE_ROW) {
         const unsigned char* t = sqlite3_column_text(stmt, 0);
+        expires_at = sqlite3_column_int64(stmt, 1);
         if (t) {
             std::filesystem::path p(reinterpret_cast<const char*>(t));
             std::error_code ec;
-            if (is_within_root(root_, p) && std::filesystem::exists(p, ec)) {
+            // Treat TTL-expired entries as not cached.
+            bool expired = expires_at > 0 && now_s() >= expires_at;
+            if (!expired && is_within_root(root_, p) && std::filesystem::exists(p, ec)) {
                 out = p.string();
                 const_cast<RemoteMediaCache*>(this)->touch_locked(lower_str(sha256));
             }
@@ -163,7 +196,8 @@ bool RemoteMediaCache::is_pinned(const std::string& sha256) const {
 }
 Result<std::string> RemoteMediaCache::admit_file(const std::string& temp_path,
                                                  const std::string& expected_sha256,
-                                                 uint64_t expected_size) {
+                                                 uint64_t expected_size,
+                                                 int64_t ttl_seconds) {
     if (!valid_sha256(expected_sha256))
         return Result<std::string>::fail(RemoteErrorCode::CorruptMedia, "invalid sha256");
     std::string sha = lower_str(expected_sha256);
@@ -192,20 +226,24 @@ Result<std::string> RemoteMediaCache::admit_file(const std::string& temp_path,
         if (ec) return Result<std::string>::fail(RemoteErrorCode::DiskFull, "cache rename failed");
         std::filesystem::remove(temp, ec);
     }
+    int64_t now = now_s();
+    int64_t effective_ttl = ttl_seconds >= 0 ? ttl_seconds : ttl_seconds_.load();
+    int64_t expires_at = effective_ttl > 0 ? now + effective_ttl : 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!db_) return Result<std::string>::fail(RemoteErrorCode::Internal, "cache closed");
         sqlite3_stmt* stmt;
-        const char* sql = "INSERT OR REPLACE INTO entries(sha256,size,path,state,created_at,last_used_at)"
-                          " VALUES(?,?,?,?,?,?);";
+        const char* sql = "INSERT OR REPLACE INTO entries(sha256,size,path,state,created_at,last_used_at,expires_at)"
+                          " VALUES(?,?,?,?,?,?,?);";
         if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
             return Result<std::string>::fail(RemoteErrorCode::Internal, "cache index failed");
         sqlite3_bind_text(stmt, 1, sha.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(actual_size));
         sqlite3_bind_text(stmt, 3, dest.string().c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(stmt, 4, "complete", -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int64(stmt, 5, now_s());
-        sqlite3_bind_int64(stmt, 6, now_s());
+        sqlite3_bind_int64(stmt, 5, now);
+        sqlite3_bind_int64(stmt, 6, now);
+        sqlite3_bind_int64(stmt, 7, expires_at);
         int rc = sqlite3_step(stmt);
         sqlite3_finalize(stmt);
         if (rc != SQLITE_DONE)
@@ -218,6 +256,9 @@ EvictResult RemoteMediaCache::evict() {
     EvictResult result;
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_) return result;
+    // 1. Evict TTL-expired entries first (spec 7.8).
+    result = evict_expired_locked();
+    // 2. Then evict LRU until within the size limit.
     while (usage_locked() > limit_.load()) {
         const char* sql =
             "SELECT e.sha256, e.size, e.path FROM entries e WHERE e.state='complete' "
@@ -252,5 +293,56 @@ EvictResult RemoteMediaCache::evict() {
         result.entries_removed++;
     }
     return result;
+}
+
+EvictResult RemoteMediaCache::evict_expired() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return evict_expired_locked();
+}
+
+EvictResult RemoteMediaCache::evict_expired_locked() {
+    EvictResult result;
+    if (!db_) return result;
+    int64_t now = now_s();
+    // Delete all expired complete entries (expires_at > 0 and now >= expires_at).
+    const char* del_sql =
+        "DELETE FROM entries WHERE state='complete' AND expires_at > 0 AND expires_at <= ?;";
+    sqlite3_stmt* del;
+    if (sqlite3_prepare_v2(db_, del_sql, -1, &del, nullptr) != SQLITE_OK) return result;
+    sqlite3_bind_int64(del, 1, now);
+    if (sqlite3_step(del) != SQLITE_DONE) {
+        sqlite3_finalize(del);
+        return result;
+    }
+    result.entries_removed = sqlite3_changes(db_);
+    sqlite3_finalize(del);
+
+    // Remove orphaned files for the deleted entries is handled lazily; to keep
+    // freed_bytes accounting simple we re-query remaining usage below.
+    result.freed_bytes = 0;  // freed bytes accounted by usage_delta if tracked
+    return result;
+}
+
+void RemoteMediaCache::set_ttl_seconds(int64_t ttl_seconds) { ttl_seconds_.store(ttl_seconds); }
+
+void RemoteMediaCache::set_entry_ttl(const std::string& sha256, int64_t ttl_seconds) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_) return;
+    int64_t now = now_s();
+    int64_t expires_at;
+    if (ttl_seconds > 0) {
+        expires_at = now + ttl_seconds;   // future expiry
+    } else if (ttl_seconds < 0) {
+        expires_at = now - 1;             // already expired
+    } else {
+        expires_at = 0;                   // no TTL
+    }
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(db_, "UPDATE entries SET expires_at=? WHERE sha256=?;",
+                           -1, &stmt, nullptr) != SQLITE_OK) return;
+    sqlite3_bind_int64(stmt, 1, expires_at);
+    sqlite3_bind_text(stmt, 2, lower_str(sha256).c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
 }
 }  // namespace lollypop

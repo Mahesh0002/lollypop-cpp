@@ -322,6 +322,7 @@ bool BackendController::initialize() {
                                           : "/tmp/lollypop-cache";
         remote_disk_cache_ = std::make_unique<RemoteMediaCache>(disk_root);
         remote_disk_cache_->set_cache_limit(1ULL * 1024 * 1024 * 1024); // 1 GiB
+        remote_disk_cache_->set_ttl_seconds(604800); // 7-day expiry (spec 7.8)
         if (!remote_disk_cache_->initialize()) {
             std::cerr << "BackendController: Failed to initialize disk cache" << std::endl;
         }
