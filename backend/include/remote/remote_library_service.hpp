@@ -57,6 +57,11 @@ public:
     // the actual audio stays lazy (resolved at play time).
     std::vector<Track> search_tracks(const std::string& query);
     std::vector<Track> get_all_remote_tracks(int limit = 1000);
+    // Prefetch and cache a remote track's artwork object (keyed by artwork
+    // sha256). Returns the local cached artwork path, or empty when
+    // unavailable. Public so playback initiation can also warm the cache.
+    std::string prefetch_artwork(const RemoteTrackInfo& info,
+                                 const CancellationToken& cancel);
     // Local/remote association (spec 6.6/6.7). Creates an association only
     // on an unambiguous FLAC audio-MD5 match with compatible properties.
     Result<StorageManager::TrackAssociation> associate_local_file(
@@ -76,9 +81,5 @@ private:
     std::unique_ptr<RemoteTrackResolver> resolver_;
     mutable std::mutex download_mutex_;
     void bootstrap_memory_credentials();
-    // Download + cache a remote track's artwork object (keyed by artwork sha256).
-    // Returns the local cached artwork path, or empty when unavailable.
-    std::string prefetch_artwork(const RemoteTrackInfo& info,
-                                 const CancellationToken& cancel);
 };
 }  // namespace lollypop

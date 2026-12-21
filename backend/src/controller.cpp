@@ -699,11 +699,13 @@ void BackendController::restore_saved_queue() {
                         } else {
                             continue;
                         }
-                        if (i < requested) ++restored;
                         ids.push_back(entry_id);
+                        if (i < requested) ++restored;
                     }
                     if (!ids.empty()) {
                         for (auto& meta : metas) remote_meta_[meta.remote_track_id] = meta;
+                        // restored counts surviving entries that preceded the
+                        // saved current index; clamp to the last valid entry.
                         if (restored >= ids.size()) restored = ids.size() - 1;
                         queue_manager_->set_queue(ids, restored);
                         emit_queue_changed();
@@ -1097,6 +1099,9 @@ bool BackendController::start_remote_queue_entry(const std::string& remote_track
         } else {
             current_track_ = Track{};
         }
+        // Preserve the remote identity even on failure so the UI shows it as
+        // a cloud track rather than a nameless local one.
+        if (current_track_.id.empty()) current_track_.id = "remote:" + effective_id;
         current_remote_track_id_ = effective_id;
         duration_ = current_track_.duration;
         set_buffering(false);
@@ -1119,9 +1124,23 @@ bool BackendController::start_remote_queue_entry(const std::string& remote_track
     if (current_track_.album.empty()) current_track_.album = result.display_album;
     if (result.duration_seconds > 0)
         current_track_.duration = static_cast<int>(result.duration_seconds);
+    // Prefetch cloud artwork so the Now Playing view shows the cover while
+    // the audio stream resolves lazily in the background.
+    if (info && remote_service_ && !info->artwork_sha256.empty()) {
+        CancellationToken cancel;
+        current_track_.artwork_path =
+            remote_service_->prefetch_artwork(*info, cancel);
+    }
     if (result.origin == MediaOrigin::Local) current_track_.file_path = request.local_file_path;
     if (result.origin == MediaOrigin::RemoteCache) current_track_.file_path = result.source.uri;
     if (result.origin == MediaOrigin::Remote) current_track_.file_path.clear();
+    // Namespace the track id so UI origin checks ("remote:" prefix) and
+    // lookups recognize cloud tracks instead of treating them as local.
+    if (result.origin == MediaOrigin::Local) {
+        if (!request.local_track_id.empty()) current_track_.id = request.local_track_id;
+    } else {
+        current_track_.id = "remote:" + effective_id;
+    }
     duration_ = current_track_.duration > 0 ? current_track_.duration : result.duration_seconds;
 
     if (result.origin != MediaOrigin::Remote) {
@@ -3434,7 +3453,10 @@ void BackendController::persist_queue() {
         ++local_seen;
     }
     if (local_seen > 0 && v1_index >= local_seen) v1_index = local_seen - 1;
-    {
+    // Only overwrite the legacy v1 queue when there are local entries to
+    // preserve: an all-remote queue must not clobber a previously-valid v1
+    // queue (restore would then lose every local track).
+    if (local_seen > 0) {
         std::lock_guard<std::mutex> lock(storage_mutex_);
         storage_->set_preference("player.queue", encoded);
         storage_->set_preference("player.queue_index", std::to_string(v1_index));
