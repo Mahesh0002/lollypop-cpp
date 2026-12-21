@@ -52,9 +52,11 @@ public:
                                           std::function<void(uint64_t, uint64_t)> progress = {});
     std::optional<Track> remote_track_to_track(const RemoteTrackInfo& info) const;
     // Search the active remote snapshot. Returned tracks carry encoded
-    // "remote:<id>" ids so existing UI play paths work unchanged.
-    std::vector<Track> search_tracks(const std::string& query) const;
-    std::vector<Track> get_all_remote_tracks(int limit = 1000) const;
+    // "remote:<id>" ids so existing UI play paths work unchanged. Remote
+    // artwork is prefetched here so the UI shows cover art immediately while
+    // the actual audio stays lazy (resolved at play time).
+    std::vector<Track> search_tracks(const std::string& query);
+    std::vector<Track> get_all_remote_tracks(int limit = 1000);
     // Local/remote association (spec 6.6/6.7). Creates an association only
     // on an unambiguous FLAC audio-MD5 match with compatible properties.
     Result<StorageManager::TrackAssociation> associate_local_file(
@@ -66,11 +68,17 @@ private:
     std::filesystem::path config_dir_;
     RemoteLibrarySettings settings_;
     std::unique_ptr<RemoteAuthenticationManager> auth_;
-    std::unique_ptr<IRepositoryClient> repository_;
+    // mutable: repository resolution performs network I/O but does not change
+    // the logical state of this service, so const query methods may use it.
+    mutable std::unique_ptr<IRepositoryClient> repository_;
     std::unique_ptr<RemoteCatalogueManager> catalogue_;
     std::unique_ptr<RemoteMediaCache> cache_;
     std::unique_ptr<RemoteTrackResolver> resolver_;
     mutable std::mutex download_mutex_;
     void bootstrap_memory_credentials();
+    // Download + cache a remote track's artwork object (keyed by artwork sha256).
+    // Returns the local cached artwork path, or empty when unavailable.
+    std::string prefetch_artwork(const RemoteTrackInfo& info,
+                                 const CancellationToken& cancel);
 };
 }  // namespace lollypop
