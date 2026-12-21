@@ -624,7 +624,7 @@ void BackendController::initialize_deferred_services() {
 void BackendController::restore_saved_queue() {
     // CTL-5: never clobber a queue/playback the user already started while
     // deferred initialization was pending.
-    if (user_started_playback_ || !queue_manager_->queue().empty() ||
+    if (user_started_playback_ || !queue_manager_->entries().empty() ||
         playing_ || !current_track_.id.empty()) {
         return;
     }
@@ -641,7 +641,7 @@ void BackendController::restore_saved_queue() {
                 json doc = json::parse(*saved_v2);
                 if (doc.value("version", 0) == 2 && doc.contains("entries") &&
                     doc["entries"].is_array() && !doc["entries"].empty()) {
-                    std::vector<std::string> ids;
+                    std::vector<QueueEntry> queue_entries;
                     std::vector<RemoteQueueMeta> metas;
                     std::vector<std::string> local_ids;
                     auto entries = doc["entries"];
@@ -664,11 +664,11 @@ void BackendController::restore_saved_queue() {
                     for (size_t i = 0; i < entries.size(); ++i) {
                         auto& e = entries[i];
                         std::string kind = e.value("kind", std::string{});
-                        std::string entry_id;
+                        std::string entry_id = e.value("entry_id", std::string{});
                         if (kind == "local") {
                             std::string tid = e.value("track_id", std::string{});
                             if (tid.empty() || !existing_local.count(tid)) continue;
-                            entry_id = tid;
+                            queue_entries.push_back(QueueEntry{std::move(entry_id), std::move(tid)});
                         } else if (kind == "remote") {
                             RemoteQueueMeta meta;
                             meta.remote_track_id = e.value("remote_track_id", std::string{});
@@ -694,20 +694,19 @@ void BackendController::restore_saved_queue() {
                                 }
                             }
                             if (effective_id.empty()) continue;
-                            entry_id = "remote:" + effective_id;
+                            queue_entries.push_back(QueueEntry{std::move(entry_id), "remote:" + effective_id});
                             metas.push_back(meta);
                         } else {
                             continue;
                         }
-                        ids.push_back(entry_id);
                         if (i < requested) ++restored;
                     }
-                    if (!ids.empty()) {
+                    if (!queue_entries.empty()) {
                         for (auto& meta : metas) remote_meta_[meta.remote_track_id] = meta;
                         // restored counts surviving entries that preceded the
                         // saved current index; clamp to the last valid entry.
-                        if (restored >= ids.size()) restored = ids.size() - 1;
-                        queue_manager_->set_queue(ids, restored);
+                        if (restored >= queue_entries.size()) restored = queue_entries.size() - 1;
+                        queue_manager_->set_queue_entries(queue_entries, restored);
                         emit_queue_changed();
                         return;
                     }
@@ -2941,7 +2940,7 @@ bool BackendController::enqueue_remote_track(const std::string& remote_track_id,
             remember_remote_meta(*info, remote_mode_);
     }
     remote_meta_for(remote_track_id);
-    if (!queue_manager_->enqueue("remote:" + remote_track_id, next)) return false;
+    if (queue_manager_->enqueue("remote:" + remote_track_id, next).empty()) return false;
     user_started_playback_ = true;
     persist_queue();
     emit_queue_changed();
@@ -2986,7 +2985,7 @@ bool BackendController::start_queue_index(size_t index) {
     // Sync the queue manager cursor to the requested index.
     queue_manager_->set_current_index(index);
 
-    const std::string entry_id = queue_manager_->queue()[index];
+    const std::string entry_id = queue_manager_->entry_id_at(index);
     const uint64_t generation = load_request_generation_.fetch_add(1) + 1;
     {
         std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
@@ -3098,7 +3097,7 @@ void BackendController::toggle_play_pause() {
     // Route through PlaybackSourceManager for source-aware behavior.
     // For internal source with no current track, try to start queue.
     if (!playing_ && current_track_.id.empty() && is_playback_source_internal()) {
-        if (!queue_manager_->queue().empty()) {
+        if (!queue_manager_->entries().empty()) {
             start_queue_index(queue_manager_->current_index());
             return;
         }
@@ -3316,9 +3315,11 @@ double BackendController::get_duration() const {
     return duration_;
 }
 
-std::vector<std::string> BackendController::get_queue() const {
-    const auto& dq = queue_manager_->queue();
-    return std::vector<std::string>(dq.begin(), dq.end());
+    std::vector<std::string> BackendController::get_queue() const {
+    std::vector<std::string> ids;
+    ids.reserve(queue_manager_->entries().size());
+    for (const auto& e : queue_manager_->entries()) ids.push_back(e.track_id);
+    return ids;
 }
 
 std::vector<std::string> BackendController::get_queue_view() const {
@@ -3410,27 +3411,27 @@ void BackendController::persist_queue_v2() {
     json doc;
     doc["version"] = 2;
     json entries = json::array();
-    size_t current = queue_manager_->current_index();
-    for (size_t i = 0; i < queue_manager_->queue().size(); ++i) {
-        const std::string& id = queue_manager_->queue()[i];
-        json entry;
+    for (size_t i = 0; i < queue_manager_->entries().size(); ++i) {
+        const QueueEntry& entry = queue_manager_->entries()[i];
+        const std::string& id = entry.track_id;
+        json json_entry;
+        json_entry["entry_id"] = entry.entry_id;
         if (id.rfind("remote:", 0) == 0) {
             std::string remote_id = id.substr(7);
             const RemoteQueueMeta& meta = remote_meta_for(remote_id);
-            entry["kind"] = "remote";
-            entry["remote_track_id"] = meta.remote_track_id.empty() ? remote_id : meta.remote_track_id;
-            entry["sha256"] = meta.sha256;
-            entry["source_preference"] = source_preference_name(meta.preference);
-            entry["availability"] = meta.availability;
-            entry["local_track_id"] = meta.local_track_id;
-            entry["title"] = meta.title;
-            entry["artist"] = meta.artist;
+            json_entry["kind"] = "remote";
+            json_entry["remote_track_id"] = meta.remote_track_id.empty() ? remote_id : meta.remote_track_id;
+            json_entry["sha256"] = meta.sha256;
+            json_entry["source_preference"] = source_preference_name(meta.preference);
+            json_entry["availability"] = meta.availability;
+            json_entry["local_track_id"] = meta.local_track_id;
+            json_entry["title"] = meta.title;
+            json_entry["artist"] = meta.artist;
         } else {
-            entry["kind"] = "local";
-            entry["track_id"] = id;
+            json_entry["kind"] = "local";
+            json_entry["track_id"] = id;
         }
-        entries.push_back(entry);
-        (void)current;
+        entries.push_back(json_entry);
     }
     doc["entries"] = entries;
     doc["current_index"] = queue_manager_->current_index();
@@ -3444,8 +3445,8 @@ void BackendController::persist_queue() {
     std::string encoded;
     size_t v1_index = 0;
     size_t local_seen = 0;
-    for (size_t i = 0; i < queue_manager_->queue().size(); ++i) {
-        const std::string& id = queue_manager_->queue()[i];
+    for (size_t i = 0; i < queue_manager_->entries().size(); ++i) {
+        const std::string& id = queue_manager_->entries()[i].track_id;
         bool is_remote = id.rfind("remote:", 0) == 0;
         if (i == queue_manager_->current_index() && !is_remote) v1_index = local_seen;
         if (is_remote) continue;
@@ -3476,7 +3477,7 @@ bool BackendController::enqueue_track(const std::string& track_id, bool next) {
         track = storage_->get_track(track_id);
     }
     if (track.id.empty()) return false;
-    if (!queue_manager_->enqueue(track_id, next)) return false;
+    if (queue_manager_->enqueue(track_id, next).empty()) return false;
     user_started_playback_ = true;
     persist_queue();
     emit_queue_changed();
@@ -3668,12 +3669,12 @@ void BackendController::sync_mpris_capabilities() {
     if (!mpris_server_) return;
 
     const bool has_track = !current_track_.id.empty();
-    const bool has_queue = !queue_manager_->queue().empty();
+    const bool has_queue = !queue_manager_->entries().empty();
     const bool can_play = has_track || has_queue;
     const bool can_go_next =
         has_queue && (queue_manager_->shuffle() ||
                       queue_manager_->repeat_mode() != RepeatMode::None ||
-                      queue_manager_->current_index() + 1 < queue_manager_->queue().size());
+                      queue_manager_->current_index() + 1 < queue_manager_->entries().size());
     const bool can_go_previous =
         has_queue && (queue_manager_->shuffle() ||
                       queue_manager_->repeat_mode() != RepeatMode::None ||
@@ -3714,7 +3715,7 @@ void BackendController::setup_mpris_server_callbacks() {
         }
 
         if (current_track_.id.empty()) {
-            if (!queue_manager_->queue().empty()) {
+            if (!queue_manager_->entries().empty()) {
                 start_queue_index(queue_manager_->current_index());
             }
             return;
@@ -3785,8 +3786,9 @@ void BackendController::emit_playback_state_changed(bool playing) {
 }
 
 void BackendController::emit_queue_changed() {
-    const auto& dq = queue_manager_->queue();
-    std::vector<std::string> queue_ids(dq.begin(), dq.end());
+    std::vector<std::string> queue_ids;
+    queue_ids.reserve(queue_manager_->entries().size());
+    for (const auto& e : queue_manager_->entries()) queue_ids.push_back(e.track_id);
     for (auto& cb : queue_changed_callbacks_) {
         if (cb) cb(queue_ids);
     }

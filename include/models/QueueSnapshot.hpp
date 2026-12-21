@@ -13,8 +13,9 @@
 namespace lollypop {
 
 struct QueueSnapshot {
-    std::vector<std::string> trackIds;  // Ordered track IDs
-    std::size_t currentIndex = 0;       // Index of the current/playing track
+    std::vector<std::string> trackIds;   // Ordered track IDs
+    std::vector<std::string> entryIds;   // queue_entry_id per occurrence, parallel to trackIds
+    std::size_t currentIndex = 0;        // Index of the current/playing track
     bool isEmpty() const { return trackIds.empty(); }
     std::size_t size() const { return trackIds.size(); }
 };

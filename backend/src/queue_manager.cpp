@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <sstream>
 
 namespace lollypop {
 
@@ -13,9 +14,40 @@ QueueManager::QueueManager() = default;
 
 QueueManager::~QueueManager() = default;
 
+std::string QueueManager::generate_entry_id() {
+    std::ostringstream os;
+    os << "qe";
+    for (int i = 0; i < 16; ++i) {
+        unsigned r = static_cast<unsigned>(rng_() & 0xF);
+        os << (r < 10 ? static_cast<char>('0' + r)
+                     : static_cast<char>('a' + r - 10));
+    }
+    return os.str();
+}
+
 void QueueManager::set_queue(const std::vector<std::string>& track_ids, size_t start_index) {
     std::lock_guard<std::mutex> lock(mutex_);
-    queue_.assign(track_ids.begin(), track_ids.end());
+    queue_.clear();
+    for (const auto& track_id : track_ids) {
+        if (track_id.empty()) continue;
+        queue_.push_back(QueueEntry{generate_entry_id(), track_id});
+    }
+    play_next_.clear();
+    if (queue_.empty()) {
+        current_index_ = 0;
+    } else {
+        current_index_ = std::min(start_index, queue_.size() - 1);
+    }
+    shuffle_dirty_ = true;
+    shuffle_pos_ = 0;
+}
+
+void QueueManager::set_queue_entries(std::vector<QueueEntry> entries, size_t start_index) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& entry : entries) {
+        if (entry.entry_id.empty()) entry.entry_id = generate_entry_id();
+    }
+    queue_.assign(entries.begin(), entries.end());
     play_next_.clear();
     if (queue_.empty()) {
         current_index_ = 0;
@@ -35,17 +67,20 @@ void QueueManager::clear() {
     shuffle_pos_ = 0;
 }
 
-bool QueueManager::enqueue(const std::string& track_id, bool next) {
+std::string QueueManager::enqueue(const std::string& track_id, bool next) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (track_id.empty()) return false;
+    if (track_id.empty()) return std::string{};
+
+    std::string entry_id = generate_entry_id();
+    QueueEntry entry{entry_id, track_id};
 
     if (next) {
-        play_next_.push_back(track_id);
+        play_next_.push_back(std::move(entry));
     } else {
-        queue_.push_back(track_id);
+        queue_.push_back(std::move(entry));
     }
     shuffle_dirty_ = true;
-    return true;
+    return entry_id;
 }
 
 bool QueueManager::insert(const std::string& track_id, size_t index) {
@@ -53,7 +88,8 @@ bool QueueManager::insert(const std::string& track_id, size_t index) {
     if (track_id.empty()) return false;
 
     const size_t target = std::min(index, queue_.size());
-    queue_.insert(queue_.begin() + static_cast<std::ptrdiff_t>(target), track_id);
+    queue_.insert(queue_.begin() + static_cast<std::ptrdiff_t>(target),
+                  QueueEntry{generate_entry_id(), track_id});
 
     if (target <= current_index_) {
         ++current_index_;
@@ -79,12 +115,33 @@ bool QueueManager::remove(size_t index) {
     return true;
 }
 
+bool QueueManager::remove_entry(const std::string& entry_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it =
+        std::find_if(queue_.begin(), queue_.end(),
+                     [&entry_id](const QueueEntry& e) { return e.entry_id == entry_id; });
+    if (it == queue_.end()) return false;
+
+    const size_t index = static_cast<size_t>(std::distance(queue_.begin(), it));
+    queue_.erase(it);
+
+    if (queue_.empty()) {
+        current_index_ = 0;
+    } else if (index < current_index_) {
+        --current_index_;
+    } else if (index == current_index_) {
+        current_index_ = std::min(index, queue_.size() - 1);
+    }
+    shuffle_dirty_ = true;
+    return true;
+}
+
 bool QueueManager::move(size_t from, size_t to) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (from >= queue_.size() || to >= queue_.size()) return false;
     if (from == to) return true;
 
-    const std::string item = queue_[from];
+    const QueueEntry item = queue_[from];
     queue_.erase(queue_.begin() + static_cast<std::ptrdiff_t>(from));
     queue_.insert(queue_.begin() + static_cast<std::ptrdiff_t>(to), item);
 
@@ -110,9 +167,6 @@ void QueueManager::ensure_shuffle_order_locked() {
         std::swap(shuffle_order_[i - 1], shuffle_order_[j]);
     }
     // Anchor the currently playing track at the front of the permutation.
-    // Otherwise the first next_index() after enabling shuffle (or after any
-    // queue mutation) can pick the track that is already playing, which makes
-    // shuffle look like it did nothing.
     if (!shuffle_order_.empty()) {
         const auto it = std::find(shuffle_order_.begin(), shuffle_order_.end(),
                                   current_index_);
@@ -134,8 +188,6 @@ std::optional<size_t> QueueManager::peek_next_index() const {
         if (shuffle_dirty_ || shuffle_order_.empty()) return std::nullopt;
         size_t pos = shuffle_pos_ + 1;
         if (pos >= shuffle_order_.size()) {
-            // A repeat-all wrap builds a fresh permutation, so the next track
-            // is not knowable until next_index() runs.
             return std::nullopt;
         }
         return shuffle_order_[pos];
@@ -158,10 +210,11 @@ std::optional<size_t> QueueManager::next_index() {
     // Drain the "play next" FIFO first: insert at current_index_ + 1, then
     // advance the cursor onto it.
     if (!play_next_.empty()) {
-        std::string next_id = std::move(play_next_.front());
+        QueueEntry next_entry = std::move(play_next_.front());
         play_next_.pop_front();
         const size_t insert_at = std::min(current_index_ + 1, queue_.size());
-        queue_.insert(queue_.begin() + static_cast<std::ptrdiff_t>(insert_at), next_id);
+        queue_.insert(queue_.begin() + static_cast<std::ptrdiff_t>(insert_at),
+                      std::move(next_entry));
         shuffle_dirty_ = true;
         current_index_ = insert_at;
         return current_index_;
@@ -181,9 +234,6 @@ std::optional<size_t> QueueManager::next_index() {
         }
 
         if (repeat_mode_ == RepeatMode::Playlist) {
-            // Start a fresh permutation on every wrap so repeat-all does not
-            // replay the same shuffle order forever. The current track is
-            // anchored at position 0, so resume from position 1.
             shuffle_dirty_ = true;
             ensure_shuffle_order_locked();
             if (shuffle_order_.empty()) return std::nullopt;
@@ -232,8 +282,6 @@ std::optional<size_t> QueueManager::previous_index() {
         }
 
         if (repeat_mode_ == RepeatMode::Playlist) {
-            // Wrap to the end of a fresh permutation. The current track is
-            // anchored at position 0, so start from the last position.
             shuffle_dirty_ = true;
             ensure_shuffle_order_locked();
             if (shuffle_order_.empty()) return std::nullopt;
@@ -261,8 +309,6 @@ bool QueueManager::set_current_index(size_t index) {
     if (index >= queue_.size()) return false;
     current_index_ = index;
     if (shuffle_ && !shuffle_dirty_) {
-        // Keep the shuffle cursor in sync with the new track so the next
-        // next_index()/previous_index() call continues from the right place.
         const auto it = std::find(shuffle_order_.begin(),
                                   shuffle_order_.end(), index);
         shuffle_pos_ = it == shuffle_order_.end()
@@ -274,6 +320,33 @@ bool QueueManager::set_current_index(size_t index) {
         shuffle_pos_ = 0;
     }
     return true;
+}
+
+std::string QueueManager::track_id_at(size_t index) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (index >= queue_.size()) return std::string{};
+    return queue_[index].track_id;
+}
+
+std::string QueueManager::entry_id_at(size_t index) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (index >= queue_.size()) return std::string{};
+    return queue_[index].entry_id;
+}
+
+size_t QueueManager::index_of(const std::string& entry_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it =
+        std::find_if(queue_.begin(), queue_.end(),
+                     [&entry_id](const QueueEntry& e) { return e.entry_id == entry_id; });
+    if (it == queue_.end()) return queue_.size(); // npos
+    return static_cast<size_t>(std::distance(queue_.begin(), it));
+}
+
+std::string QueueManager::current_entry_id() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (current_index_ >= queue_.size()) return std::string{};
+    return queue_[current_index_].entry_id;
 }
 
 void QueueManager::set_shuffle(bool enabled) {
@@ -290,11 +363,28 @@ std::vector<std::string> QueueManager::playback_order() {
         std::vector<std::string> ordered;
         ordered.reserve(shuffle_order_.size());
         for (size_t index : shuffle_order_) {
+            if (index < queue_.size()) ordered.push_back(queue_[index].track_id);
+        }
+        if (ordered.size() == queue_.size()) return ordered;
+    }
+    std::vector<std::string> ordered;
+    ordered.reserve(queue_.size());
+    for (const auto& e : queue_) ordered.push_back(e.track_id);
+    return ordered;
+}
+
+std::vector<QueueEntry> QueueManager::playback_order_entries() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (shuffle_ && !queue_.empty()) {
+        ensure_shuffle_order_locked();
+        std::vector<QueueEntry> ordered;
+        ordered.reserve(shuffle_order_.size());
+        for (size_t index : shuffle_order_) {
             if (index < queue_.size()) ordered.push_back(queue_[index]);
         }
         if (ordered.size() == queue_.size()) return ordered;
     }
-    return std::vector<std::string>(queue_.begin(), queue_.end());
+    return std::vector<QueueEntry>(queue_.begin(), queue_.end());
 }
 
 void QueueManager::set_repeat(RepeatMode mode) {
