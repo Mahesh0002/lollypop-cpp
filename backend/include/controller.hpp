@@ -58,6 +58,10 @@ namespace lollypop {
 
 class StorageManager;  // Forward declaration
 
+class RemoteMediaTransport;  // Forward declaration
+class RemoteMediaCache;      // Forward declaration
+class RemoteMediaRamCache;   // Forward declaration
+
 class BackendController : public IPlayerService, public ILibraryService, public ILyricsService {
 public:
     BackendController();
@@ -402,6 +406,12 @@ private:
     std::shared_ptr<MprisManager> mpris_manager_;
     std::unique_ptr<MprisServer> mpris_server_;
     std::unique_ptr<KdeConnectManager> kdeconnect_manager_;
+
+    // Remote streaming cache/transport (spec 7/8). Owned by the controller
+    // and injected into the audio engine for cached-source playback.
+    std::unique_ptr<RemoteMediaTransport> remote_transport_;
+    std::unique_ptr<RemoteMediaCache> remote_disk_cache_;
+    std::unique_ptr<RemoteMediaRamCache> remote_ram_cache_;
     std::unique_ptr<LibraryScanner> library_scanner_;
     std::unique_ptr<FileWatcher> file_watcher_;
     std::unique_ptr<CavaVisualizer> cava_visualizer_;

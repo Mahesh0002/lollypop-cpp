@@ -45,6 +45,13 @@ public:
                                         const std::string& destination_path,
                                         const CancellationToken& cancel,
                                         ProgressCallback progress = {});
+    // Download a byte range [start, end] (inclusive) into memory, following
+    // redirects and validating hosts. Token is sent only to the initial host.
+    Result<std::vector<uint8_t>> download_range(
+        const std::string& initial_url,
+        const std::optional<std::string>& bearer_token,
+        uint64_t start, uint64_t end,
+        const CancellationToken& cancel);
     // Validate Range support: expects 206 + matching Content-Range.
     Result<RangeProbeResult> probe_range(const std::string& url,
                                          const std::optional<std::string>& bearer_token,

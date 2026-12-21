@@ -16,6 +16,10 @@
 
 namespace lollypop {
 
+class RemoteMediaRamCache;
+class RemoteMediaCache;
+class RemoteMediaTransport;
+
 class AudioEngine {
 public:
     enum class PlaybackState {
@@ -103,6 +107,12 @@ public:
     void set_track_swapped_callback(TrackSwappedCallback cb);
     void set_load_state_callback(LoadStateCallback cb);
     void set_buffering_progress_callback(BufferingProgressCallback cb);
+
+    // Dependencies for cached stream playback (spec 7/8). Injected by the
+    // controller before load_source() with MediaTransport::CachedStream.
+    void set_ram_cache(RemoteMediaRamCache* cache);
+    void set_disk_cache(RemoteMediaCache* cache);
+    void set_transport(RemoteMediaTransport* transport);
 
 private:
     struct Impl;

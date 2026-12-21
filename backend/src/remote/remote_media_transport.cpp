@@ -57,6 +57,14 @@ size_t discard_write(char* ptr, size_t size, size_t nmemb, void* userdata) {
     (void)ptr; (void)userdata;
     return size * nmemb;
 }
+
+// libcurl write callback that appends received bytes to a std::string.
+size_t memory_write_cb(char* ptr, size_t size, size_t nmemb,
+                       std::string* out) {
+    size_t total = size * nmemb;
+    out->append(ptr, total);
+    return total;
+}
 bool parse_u64(const std::string& s, uint64_t& out) {
     auto t = trim(s);
     if (t.empty() || t == "*") return false;
@@ -251,6 +259,117 @@ Result<HttpResult> RemoteMediaTransport::download_to_file(const std::string& ini
         return Result<HttpResult>::fail(classify_http(code, retry));
     }
     return res;
+}
+
+Result<std::vector<uint8_t>> RemoteMediaTransport::download_range(
+    const std::string& initial_url,
+    const std::optional<std::string>& bearer_token,
+    uint64_t start, uint64_t end,
+    const CancellationToken& cancel) {
+    if (cancel.cancelled()) {
+        return Result<std::vector<uint8_t>>::fail(
+            RemoteErrorCode::Cancelled, "cancelled before start");
+    }
+    std::string url = initial_url;
+    std::optional<std::string> current_token = bearer_token;
+    std::string range_header = std::to_string(start) + "-" + std::to_string(end);
+    std::string body;
+
+    for (int hop = 0; hop <= 5; ++hop) {
+        if (cancel.cancelled()) {
+            return Result<std::vector<uint8_t>>::fail(
+                RemoteErrorCode::Cancelled, "cancelled during redirect");
+        }
+        CURL* curl = curl_easy_init();
+        if (!curl) {
+            return Result<std::vector<uint8_t>>::fail(
+                RemoteErrorCode::Internal, "curl init failed");
+        }
+        CurlCtx ctx{&cancel, {}, 0};
+        struct curl_slist* hdrs = nullptr;
+        if (current_token && !current_token->empty()) {
+            std::string auth_header = "Authorization: Bearer " + *current_token;
+            hdrs = curl_slist_append(hdrs, auth_header.c_str());
+            curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+        }
+        if (!range_header.empty())
+            curl_easy_setopt(curl, CURLOPT_RANGE, range_header.c_str());
+        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, memory_write_cb);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_cb);
+        // Use a local headers vector; redirect handling re-reads from it.
+        std::vector<std::pair<std::string, std::string>> resp_headers;
+        curl_easy_setopt(curl, CURLOPT_HEADERDATA, &resp_headers);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xfer_cb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &ctx);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, "lollypop-cpp/remote");
+
+        CURLcode rc = curl_easy_perform(curl);
+        long http_code = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+        char* eff = nullptr;
+        curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &eff);
+        std::string effective_url = eff ? eff : url;
+        curl_slist_free_all(hdrs);
+        curl_easy_cleanup(curl);
+
+        if (rc == CURLE_ABORTED_BY_CALLBACK) {
+            return Result<std::vector<uint8_t>>::fail(
+                RemoteErrorCode::Cancelled, "cancelled");
+        }
+        if (rc != CURLE_OK) {
+            auto code = (rc == CURLE_COULDNT_CONNECT ||
+                         rc == CURLE_OPERATION_TIMEDOUT ||
+                         rc == CURLE_COULDNT_RESOLVE_HOST)
+                            ? RemoteErrorCode::Offline
+                            : RemoteErrorCode::RepositoryUnavailable;
+            return Result<std::vector<uint8_t>>::fail(code, "transfer failed");
+        }
+
+        if (is_redirect(static_cast<int>(http_code))) {
+            std::string loc = header_of(resp_headers, "location");
+            if (loc.empty() || hop == 5) {
+                return Result<std::vector<uint8_t>>::fail(
+                    RemoteErrorCode::InvalidResponse,
+                    "redirect without location", static_cast<int>(http_code));
+            }
+            if (!host_allowed(loc, allowlist_)) {
+                return Result<std::vector<uint8_t>>::fail(
+                    RemoteErrorCode::Forbidden, "redirect host not allowed");
+            }
+            body.clear();
+            range_header.clear();  // range applies to the original request only
+            current_token.reset();  // never forward bearer token after redirect
+            url = loc;
+            continue;
+        }
+
+        if (http_code < 200 || http_code >= 300) {
+            int64_t retry = 0;
+            for (auto& [name, value] : resp_headers) {
+                if (name == "retry-after") {
+                    retry = parse_retry_after(value);
+                    break;
+                }
+            }
+            return Result<std::vector<uint8_t>>::fail(
+                classify_http(static_cast<int>(http_code), retry));
+        }
+
+        // Success: return the body. For a 206, body is the requested range.
+        std::vector<uint8_t> data(body.begin(), body.end());
+        return Result<std::vector<uint8_t>>::ok(std::move(data));
+    }
+    return Result<std::vector<uint8_t>>::fail(
+        RemoteErrorCode::InvalidResponse, "too many redirects");
 }
 Result<RangeProbeResult> RemoteMediaTransport::probe_range(const std::string& url,
                                                            const std::optional<std::string>& token,

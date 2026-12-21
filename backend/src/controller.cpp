@@ -10,6 +10,12 @@
 #include <json.hpp>
 
 #include <glib.h>
+
+#include "remote/remote_media_cache.hpp"
+#include "remote/remote_media_ram_cache.hpp"
+#include "remote/remote_media_transport.hpp"
+
+#include <glib.h>
 #include <glibmm/convert.h>
 #include <glibmm/dispatcher.h>
 
@@ -307,6 +313,31 @@ bool BackendController::initialize() {
     audio_engine_->set_volume(volume_);
     audio_engine_->set_output_device(output_device_);
     setup_audio_callbacks();
+
+    // --- Stage 2b: remote streaming cache/transport (spec 7/8) ---
+    {
+        // Disk cache under the user's cache directory (not /tmp).
+        const char* cache_dir = g_get_user_cache_dir();
+        std::string disk_root = cache_dir ? std::string(cache_dir) + "/lollypop"
+                                          : "/tmp/lollypop-cache";
+        remote_disk_cache_ = std::make_unique<RemoteMediaCache>(disk_root);
+        remote_disk_cache_->set_cache_limit(1ULL * 1024 * 1024 * 1024); // 1 GiB
+        if (!remote_disk_cache_->initialize()) {
+            std::cerr << "BackendController: Failed to initialize disk cache" << std::endl;
+        }
+
+        // Bounded 200 MiB RAM stream cache.
+        remote_ram_cache_ = std::make_unique<RemoteMediaRamCache>();
+
+        // HTTP transport with host allowlist populated from settings/catalogue.
+        remote_transport_ = std::make_unique<RemoteMediaTransport>(
+            std::vector<std::string>{});
+
+        // Inject into the audio engine so cached-source playback works.
+        audio_engine_->set_transport(remote_transport_.get());
+        audio_engine_->set_disk_cache(remote_disk_cache_.get());
+        audio_engine_->set_ram_cache(remote_ram_cache_.get());
+    }
 
     // Expose a working internal source immediately. Deferred initialization
     // replaces this router once MPRIS becomes available.
@@ -1227,6 +1258,16 @@ void BackendController::apply_remote_resolved(uint64_t generation,
         return;
     }
     ResolveResult resolved = result.value.value();
+    // For cloud remote tracks, wrap in a cached-stream source so the audio
+    // engine reads through the RAM/disk cache (appsrc) instead of direct HTTP.
+    if (resolved.origin == MediaOrigin::Remote &&
+        resolved.source.transport == MediaTransport::HttpStream &&
+        !resolved.source.uri.empty()) {
+        resolved.source.transport = MediaTransport::CachedStream;
+        resolved.source.content_id = resolved.content_sha256;
+        // total_size unknown (0): CachedCloudSource streams until EOF.
+        resolved.source.total_size = 0;
+    }
     current_media_source_ = resolved.source;
     current_remote_track_id_ = resolved.remote_track_id;
     auto& meta = remote_meta_for(resolved.remote_track_id);
