@@ -132,6 +132,7 @@ struct AudioEngine::Impl {
     RemoteMediaRamCache* ram_cache_ = nullptr;
     RemoteMediaCache* disk_cache_ = nullptr;
     RemoteMediaTransport* transport_ = nullptr;
+    CachedCloudSource* preloaded_source_ = nullptr;
     std::function<void(uint64_t, LoadState, const std::string&)> load_state_cb;
     std::function<void(int)> buffering_progress_cb;
     // Shared callback state so idle-posted notifications never dereference a
@@ -859,6 +860,8 @@ void AudioEngine::Impl::destroy_pipeline() {
     delete cloud_source;
     cloud_source = nullptr;
     cloud_position_ = 0;
+    delete preloaded_source_;
+    preloaded_source_ = nullptr;
 
     // Clear gapless state
     next_file_path.clear();
@@ -882,11 +885,7 @@ GstPad* AudioEngine::Impl::request_tee_pad(const char* pad_name) {
 // ---------------------------------------------------------------------------
 
 bool AudioEngine::Impl::build_next_track(const std::string& /*file_path*/) {
-    // Safe redesign: the custom filesrc/decodebin pipeline does not expose a
-    // supported about-to-finish signal, and prerolling a second decodebin into
-    // the same live pipeline proved unstable (not-linked stream errors).
-    // Gapless requires a pipeline architecture that natively supports it
-    // (e.g. playbin3/uridecodebin3 with about-to-finish). Keep inert for now.
+    // Kept for API compatibility; use preload_next_track(MediaSource) instead.
     clear_next_track();
     return false;
 }
@@ -908,6 +907,8 @@ void AudioEngine::Impl::clear_next_track() {
     next_audio_pad_linked = false;
     next_track_ready.store(false);
     next_file_path.clear();
+    delete preloaded_source_;
+    preloaded_source_ = nullptr;
 }
 
 
@@ -1513,11 +1514,31 @@ bool AudioEngine::is_gapless_enabled() const {
     return impl->gapless_enabled;
 }
 
-void AudioEngine::preload_next_track(const std::string& /*file_path*/) {
-    // Intentionally disabled: safe gapless is not supported by the current
-    // custom decodebin pipeline (no about-to-finish; second-decodebin preroll
-    // was unstable). Keep as no-op to avoid regressions.
-    clear_preloaded_next_track();
+void AudioEngine::preload_next_track(const MediaSource& source) {
+    Impl* impl = impl_.get();
+    if (!impl || !impl->gapless_enabled) {
+        clear_preloaded_next_track();
+        return;
+    }
+    // Only cache-backed sources can be preloaded for gapless.
+    if (source.transport != MediaTransport::CachedStream ||
+        source.content_id.empty() || source.total_size == 0 ||
+        source.uri.empty()) {
+        clear_preloaded_next_track();
+        return;
+    }
+    std::lock_guard<std::mutex> lock(impl->next_track_mutex);
+    impl->clear_next_track();
+    impl->preloaded_source_ = new CachedCloudSource(
+        source.content_id, source.uri, source.total_size,
+        RemoteMediaRamCache::kDefaultChunkSize,
+        impl->ram_cache_, impl->disk_cache_, impl->transport_);
+    // Prefetch the first chunk immediately so playback can start without delay.
+    std::vector<uint8_t> dummy;
+    impl->preloaded_source_->read_at(0,
+                                     RemoteMediaRamCache::kDefaultChunkSize,
+                                     dummy);
+    impl->next_track_ready.store(true);
 }
 
 void AudioEngine::clear_preloaded_next_track() {
@@ -1527,10 +1548,27 @@ void AudioEngine::clear_preloaded_next_track() {
     impl->clear_next_track();
 }
 
-void AudioEngine::commit_next_track() {
+bool AudioEngine::commit_next_track() {
     Impl* impl = impl_.get();
-    if (!impl) return;
-    // This is just a no-op for API consistency
+    if (!impl || !impl->gapless_enabled) return false;
+    std::lock_guard<std::mutex> lock(impl->next_track_mutex);
+    if (!impl->preloaded_source_ || !impl->next_track_ready.load())
+        return false;
+    // Swap to the preloaded source without stopping the pipeline.
+    delete impl->cloud_source;
+    impl->cloud_source = impl->preloaded_source_;
+    impl->preloaded_source_ = nullptr;
+    impl->cloud_position_ = 0;
+    impl->next_track_ready.store(false);
+    // Restart appsrc from position 0.
+    g_signal_emit_by_name(impl->appsrc, "end-of-stream", nullptr);
+    return true;
+}
+
+bool AudioEngine::has_preloaded_next() const {
+    Impl* impl = impl_.get();
+    if (!impl) return false;
+    return impl->next_track_ready.load() && impl->preloaded_source_ != nullptr;
 }
 
 // ---------------------------------------------------------------------------

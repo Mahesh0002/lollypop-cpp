@@ -655,6 +655,7 @@ private:
     void record_history_entry(const std::string& track_id,
                               const std::string& entry_id,
                               const std::string& source);
+    void prefetch_next_queue_track();
 
     bool load_metadata_cache();
     void save_metadata_cache();

@@ -1371,6 +1371,38 @@ void BackendController::setup_audio_callbacks() {
                 mpris_server_->update_position(0.0);
                 mpris_server_->notify_seeked(0.0);
             }
+        } else if (audio_engine_->is_gapless_enabled() &&
+                   audio_engine_->has_preloaded_next() &&
+                   audio_engine_->commit_next_track()) {
+            // Gapless: the preloaded next track is now active. Refresh state
+            // for the new current queue entry.
+            const auto entry_id = queue_manager_->current_entry_id();
+            if (entry_id.rfind("remote:", 0) == 0) {
+                current_remote_track_id_ = entry_id.substr(7);
+                current_track_ = Track{};
+                current_track_.id = "remote:" + current_remote_track_id_;
+                duration_ = 0.0; // unknown until metadata resolves
+            } else {
+                std::lock_guard<std::mutex> lock(storage_mutex_);
+                current_track_ = storage_->get_track(entry_id);
+                duration_ = current_track_.duration;
+            }
+            position_ = 0.0;
+            stats_recorded_for_request_ = false;
+            set_playing(true);
+            emit_track_changed(current_track_);
+            emit_position_changed(0.0, duration_);
+            emit_queue_changed();
+            if (mpris_server_) {
+                mpris_server_->update_track(current_track_,
+                                            std::to_string(queue_manager_->current_index()));
+                mpris_server_->update_playback_status(true);
+                mpris_server_->update_position(0.0);
+                mpris_server_->update_duration(duration_);
+            }
+            sync_mpris_capabilities();
+            // Preload the track after next for continuous gapless.
+            prefetch_next_queue_track();
         } else {
             next_track();
         }
@@ -3119,7 +3151,61 @@ bool BackendController::start_queue_index(size_t index) {
         mpris_server_->update_duration(duration_);
     }
     sync_mpris_capabilities();
+
+    // Preload the next queue track for gapless playback (if gapless enabled).
+    if (audio_engine_->is_gapless_enabled()) {
+        prefetch_next_queue_track();
+    }
+
     return playing_;
+}
+
+void BackendController::prefetch_next_queue_track() {
+    auto next_idx = queue_manager_->peek_next_index();
+    if (!next_idx.has_value()) return;
+
+    const auto entry_id = queue_manager_->entry_id_at(*next_idx);
+    if (entry_id.empty() || entry_id.rfind("remote:", 0) != 0) return;
+
+    const std::string remote_id = entry_id.substr(7);
+    auto* resolver = remote_service_ ? remote_service_->resolver() : nullptr;
+    if (!resolver || !remote_service_) return;
+
+    CancellationToken token;
+    {
+        std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
+        token = current_remote_cancel_;
+    }
+
+    auto* service = remote_service_.get();
+    auto& meta = remote_meta_for(remote_id);
+    ResolveRequest request;
+    request.remote_track_id = remote_id;
+    request.preference = remote_mode_;
+    request.request_generation = load_request_generation_.fetch_add(1) + 1;
+
+    std::thread([this, service, resolver, request, meta, token]() mutable {
+        if (!token.cancelled()) {
+            auto resolved = resolver->resolve_metadata(request);
+            if (resolved) {
+                ResolveResult result = resolved.value.value();
+                auto stream_res =
+                    resolver->resolve_stream_url(std::move(result), token);
+                if (!token.cancelled() && stream_res) {
+                    ResolveResult& final_result = stream_res.value.value();
+                    if (final_result.source.transport ==
+                        MediaTransport::HttpStream) {
+                        final_result.source.transport =
+                            MediaTransport::CachedStream;
+                        final_result.source.content_id =
+                            final_result.content_sha256;
+                        final_result.source.total_size = 0;
+                        audio_engine_->preload_next_track(final_result.source);
+                    }
+                }
+            }
+        }
+    }).detach();
 }
 
 void BackendController::update_play_statistics() {

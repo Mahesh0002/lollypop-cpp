@@ -83,12 +83,16 @@ public:
     // Gapless playback support
     void set_gapless_enabled(bool enabled);
     bool is_gapless_enabled() const;
-    // Preload the next track for gapless transition. Call when the current track
-    // is near end (e.g., within 2 seconds). The track will be ready when EOS fires.
-    void preload_next_track(const std::string& file_path);
+    // Preload the next track for gapless transition. Call when the next track
+    // is known (e.g. when current track starts). The track's chunks are
+    // prefetched into the RAM cache so the transition is immediate.
+    void preload_next_track(const MediaSource& source);
     void clear_preloaded_next_track();
-    // Called internally when the preloaded track should become active.
-    void commit_next_track();
+    // Called when the current track ends: swaps to the preloaded next track
+    // without stopping the pipeline. Returns true if the swap happened.
+    bool commit_next_track();
+    // Whether a next track is preloaded and ready for gapless commit.
+    bool has_preloaded_next() const;
 
     // State queries
     PlaybackState get_state() const;
