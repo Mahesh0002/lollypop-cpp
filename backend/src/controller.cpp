@@ -3335,6 +3335,59 @@ int BackendController::sleep_timer_remaining() const {
     const auto remaining = std::chrono::duration_cast<std::chrono::seconds>(sleep_deadline_ - now).count();
     return remaining > 0 ? static_cast<int>(remaining) : 0;
 }
+
+IPlayerService::Diagnostics BackendController::get_diagnostics() const {
+    IPlayerService::Diagnostics d;
+    if (audio_engine_) {
+        d.source_sample_rate = audio_engine_->get_source_sample_rate();
+        d.source_channels = audio_engine_->get_source_channels();
+        d.source_format = audio_engine_->get_source_format();
+        d.output_sample_rate = audio_engine_->get_output_sample_rate();
+        d.output_channels = audio_engine_->get_output_channels();
+        d.output_format = audio_engine_->get_output_format();
+        d.bit_perfect_mode = audio_engine_->is_bit_perfect_mode();
+        d.bit_perfect_verified = audio_engine_->is_bit_perfect_verified();
+    }
+    // Determine current source from the media source.
+    if (current_media_source_.transport == MediaTransport::LocalFile) {
+        d.source = current_media_source_.origin_label.empty()
+                       ? "local"
+                       : current_media_source_.origin_label;
+    } else if (current_media_source_.transport == MediaTransport::CachedStream) {
+        d.source = "ram";
+    } else if (current_media_source_.transport == MediaTransport::HttpStream) {
+        d.source = "cloud";
+    } else {
+        d.source = "unknown";
+    }
+    if (remote_ram_cache_) {
+        auto stats = remote_ram_cache_->stats();
+        d.ram_cache_bytes = stats.bytes_used;
+        d.ram_cache_limit = stats.bytes_limit;
+        d.ram_cache_chunks = stats.chunks_cached;
+        d.ram_cache_hits = stats.hits;
+        d.ram_cache_misses = stats.misses;
+    }
+    if (remote_disk_cache_) {
+        d.disk_cache_bytes = remote_disk_cache_->get_cache_usage();
+        d.disk_cache_limit = remote_disk_cache_->cache_limit();
+    }
+    return d;
+}
+
+void BackendController::set_bit_perfect_mode(bool enabled) {
+    if (audio_engine_) audio_engine_->set_bit_perfect_mode(enabled);
+    if (mpris_server_) mpris_server_->update_capabilities(
+        /*can_go_next=*/true, /*can_go_previous=*/true,
+        /*can_play=*/true, /*has_track=*/!current_track_.id.empty(),
+        /*can_seek=*/audio_engine_ && audio_engine_->can_seek(),
+        /*can_control=*/true);
+}
+
+bool BackendController::is_bit_perfect_mode() const {
+    return audio_engine_ && audio_engine_->is_bit_perfect_mode();
+}
+
 void BackendController::stop() {
     cancel_sleep_timer();
     if (audio_engine_) audio_engine_->clear_preloaded_next_track();

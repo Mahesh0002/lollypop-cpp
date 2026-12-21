@@ -235,6 +235,11 @@ public:
     std::vector<std::string> get_queue_view() const;
     size_t get_queue_index() const;
 
+    // Diagnostics (spec 9.2).
+    IPlayerService::Diagnostics get_diagnostics() const;
+    void set_bit_perfect_mode(bool enabled);
+    bool is_bit_perfect_mode() const;
+
     // KDE Connect devices (phone paired via kdeconnectd, if running).
     std::vector<KdeDeviceInfo> get_kde_devices() const override;
     bool kde_ping_device(const std::string& device_id) override;

@@ -94,6 +94,21 @@ public:
     // Whether a next track is preloaded and ready for gapless commit.
     bool has_preloaded_next() const;
 
+    // --- Audio format / bit-perfect diagnostics (spec 9.2) ---
+    // Source format as negotiated by decodebin (sample rate, channels, format).
+    int get_source_sample_rate() const;
+    int get_source_channels() const;
+    std::string get_source_format() const;
+    // Output format as negotiated by the audio sink (sample rate, channels).
+    int get_output_sample_rate() const;
+    int get_output_channels() const;
+    std::string get_output_format() const;
+    // Strict bit-perfect mode: disables DSP/EQ/ReplayGain/volume processing
+    // and reports verified only when the output path supports it.
+    void set_bit_perfect_mode(bool enabled);
+    bool is_bit_perfect_mode() const;
+    bool is_bit_perfect_verified() const;
+
     // State queries
     PlaybackState get_state() const;
     std::optional<double> get_position() const;

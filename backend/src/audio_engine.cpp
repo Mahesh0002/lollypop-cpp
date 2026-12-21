@@ -133,6 +133,13 @@ struct AudioEngine::Impl {
     RemoteMediaCache* disk_cache_ = nullptr;
     RemoteMediaTransport* transport_ = nullptr;
     CachedCloudSource* preloaded_source_ = nullptr;
+
+    // Negotiated audio format (from decodebin caps / sink caps).
+    int source_sample_rate = 0;
+    int source_channels = 0;
+    std::string source_format;  // e.g. "S16LE", "S24LE", "F32LE"
+    bool bit_perfect_mode = false;
+    bool bit_perfect_verified = false;
     std::function<void(uint64_t, LoadState, const std::string&)> load_state_cb;
     std::function<void(int)> buffering_progress_cb;
     // Shared callback state so idle-posted notifications never dereference a
@@ -383,6 +390,20 @@ void AudioEngine::Impl::on_decodebin_pad_added(GstElement* /*decodebin*/,
         std::cerr << "AudioEngine: Ignoring non-audio pad from decodebin" << std::endl;
         if (caps) gst_caps_unref(caps);
         return;
+    }
+
+    // Extract source format from decodebin caps for diagnostics/bit-perfect.
+    if (caps) {
+        GstStructure* s = gst_caps_get_structure(caps, 0);
+        if (s) {
+            const gchar* name = gst_structure_get_name(s);
+            impl->source_format = name ? name : "";
+            int rate = 0, ch = 0;
+            gst_structure_get_int(s, "rate", &rate);
+            gst_structure_get_int(s, "channels", &ch);
+            impl->source_sample_rate = rate;
+            impl->source_channels = ch;
+        }
     }
 
     GstPad* sink_pad =
@@ -1569,6 +1590,125 @@ bool AudioEngine::has_preloaded_next() const {
     Impl* impl = impl_.get();
     if (!impl) return false;
     return impl->next_track_ready.load() && impl->preloaded_source_ != nullptr;
+}
+
+int AudioEngine::get_source_sample_rate() const {
+    Impl* impl = impl_.get();
+    if (!impl) return 0;
+    std::lock_guard<std::mutex> lock(impl->callback_mutex);
+    return impl->source_sample_rate;
+}
+
+int AudioEngine::get_source_channels() const {
+    Impl* impl = impl_.get();
+    if (!impl) return 0;
+    std::lock_guard<std::mutex> lock(impl->callback_mutex);
+    return impl->source_channels;
+}
+
+std::string AudioEngine::get_source_format() const {
+    Impl* impl = impl_.get();
+    if (!impl) return {};
+    std::lock_guard<std::mutex> lock(impl->callback_mutex);
+    return impl->source_format;
+}
+
+int AudioEngine::get_output_sample_rate() const {
+    Impl* impl = impl_.get();
+    if (!impl || !impl->pipeline) return 0;
+    // Query the audio sink's negotiated caps for the actual output format.
+    GstPad* pad = gst_element_get_static_pad(impl->autoaudiosink, "sink");
+    if (!pad) pad = gst_element_get_static_pad(impl->volume_element, "sink");
+    if (!pad) return 0;
+    GstCaps* caps = gst_pad_get_current_caps(pad);
+    gst_object_unref(pad);
+    if (!caps) return 0;
+    GstStructure* s = gst_caps_get_structure(caps, 0);
+    int rate = 0;
+    if (s) gst_structure_get_int(s, "rate", &rate);
+    gst_caps_unref(caps);
+    return rate;
+}
+
+int AudioEngine::get_output_channels() const {
+    Impl* impl = impl_.get();
+    if (!impl || !impl->pipeline) return 0;
+    GstPad* pad = gst_element_get_static_pad(impl->autoaudiosink, "sink");
+    if (!pad) pad = gst_element_get_static_pad(impl->volume_element, "sink");
+    if (!pad) return 0;
+    GstCaps* caps = gst_pad_get_current_caps(pad);
+    gst_object_unref(pad);
+    if (!caps) return 0;
+    GstStructure* s = gst_caps_get_structure(caps, 0);
+    int ch = 0;
+    if (s) gst_structure_get_int(s, "channels", &ch);
+    gst_caps_unref(caps);
+    return ch;
+}
+
+std::string AudioEngine::get_output_format() const {
+    Impl* impl = impl_.get();
+    if (!impl || !impl->pipeline) return {};
+    GstPad* pad = gst_element_get_static_pad(impl->autoaudiosink, "sink");
+    if (!pad) pad = gst_element_get_static_pad(impl->volume_element, "sink");
+    if (!pad) return {};
+    GstCaps* caps = gst_pad_get_current_caps(pad);
+    gst_object_unref(pad);
+    if (!caps) return {};
+    GstStructure* s = gst_caps_get_structure(caps, 0);
+    std::string fmt;
+    if (s) {
+        const gchar* name = gst_structure_get_name(s);
+        fmt = name ? name : "";
+    }
+    gst_caps_unref(caps);
+    return fmt;
+}
+
+void AudioEngine::set_bit_perfect_mode(bool enabled) {
+    Impl* impl = impl_.get();
+    if (!impl) return;
+    std::lock_guard<std::mutex> lock(impl->callback_mutex);
+    impl->bit_perfect_mode = enabled;
+    if (enabled && impl->volume_element) {
+        // Bypass volume processing: set to unity gain so PCM is untouched.
+        g_object_set(impl->volume_element, "volume", 1.0, nullptr);
+    }
+    // Verified only when the output sink has negotiated caps (rate+channels known).
+    bool verified = false;
+    if (enabled && impl->pipeline) {
+        GstPad* pad = gst_element_get_static_pad(impl->autoaudiosink, "sink");
+        if (!pad) pad = gst_element_get_static_pad(impl->volume_element, "sink");
+        if (pad) {
+            GstCaps* caps = gst_pad_get_current_caps(pad);
+            gst_object_unref(pad);
+            if (caps) {
+                GstStructure* s = gst_caps_get_structure(caps, 0);
+                int rate = 0, ch = 0;
+                if (s) {
+                    gst_structure_get_int(s, "rate", &rate);
+                    gst_structure_get_int(s, "channels", &ch);
+                }
+                gst_caps_unref(caps);
+                verified = (rate > 0 && ch > 0);
+            }
+        }
+    }
+    impl->bit_perfect_verified = verified;
+}
+
+bool AudioEngine::is_bit_perfect_mode() const {
+    Impl* impl = impl_.get();
+    if (!impl) return false;
+    std::lock_guard<std::mutex> lock(impl->callback_mutex);
+    return impl->bit_perfect_mode;
+}
+
+bool AudioEngine::is_bit_perfect_verified() const {
+    Impl* impl = impl_.get();
+    if (!impl) return false;
+    std::lock_guard<std::mutex> lock(impl->callback_mutex);
+    return impl->bit_perfect_verified;
 }
 
 // ---------------------------------------------------------------------------

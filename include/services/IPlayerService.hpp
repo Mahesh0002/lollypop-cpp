@@ -134,6 +134,29 @@ public:
     virtual void cancel_sleep_timer() = 0;
     virtual int sleep_timer_remaining() const = 0;
 
+    // --- Diagnostics (spec 9.2) ---
+    struct Diagnostics {
+        std::string source;           // local / cloud / ram / disk
+        std::string source_format;    // e.g. "audio/x-raw, S16LE, 44100, 2ch"
+        int source_sample_rate = 0;
+        int source_channels = 0;
+        std::string output_format;    // negotiated output sink format
+        int output_sample_rate = 0;
+        int output_channels = 0;
+        bool bit_perfect_mode = false;
+        bool bit_perfect_verified = false;
+        uint64_t ram_cache_bytes = 0;
+        uint64_t ram_cache_limit = 0;
+        size_t ram_cache_chunks = 0;
+        uint64_t ram_cache_hits = 0;
+        uint64_t ram_cache_misses = 0;
+        uint64_t disk_cache_bytes = 0;
+        uint64_t disk_cache_limit = 0;
+    };
+    virtual Diagnostics get_diagnostics() const { return {}; }
+    virtual void set_bit_perfect_mode(bool enabled) {}
+    virtual bool is_bit_perfect_mode() const { return false; }
+
     // --- Callbacks for UI updates (marshalled to GTK main context) ---
     using TrackChangedCallback = std::function<void(const Track&)>;
     using PositionChangedCallback = std::function<void(double position, double duration)>;
