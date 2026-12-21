@@ -119,6 +119,11 @@ def cpp_scheme_colors(text: str, array_name: str) -> dict[str, str]:
 tokens_text = TOKENS.read_text()
 dark_colors = cpp_scheme_colors(tokens_text, "dark_colors")
 light_colors = cpp_scheme_colors(tokens_text, "light_colors")
+# Support palette-variant token layout: default palette is Deep Slate.
+if not dark_colors:
+    dark_colors = cpp_scheme_colors(tokens_text, "deep_slate_dark_colors")
+if not light_colors:
+    light_colors = cpp_scheme_colors(tokens_text, "deep_slate_light_colors")
 
 for scheme, table in (("dark", dark_colors), ("light", light_colors)):
     if len(table) < 15:

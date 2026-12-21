@@ -149,7 +149,7 @@
     --shadow-subtle: rgba(0, 0, 0, 0.20);
 
     /* Typography scale (single source for all CSS layers) */
-    --font-family: "Inter", "Noto Sans", "Liberation Sans", sans-serif;
+    --font-family: "Open Runde", "Inter", "Noto Sans", "Liberation Sans", sans-serif;
     --font-scale: 1;
     --font-display: calc(34px * var(--font-scale));
     --font-display-small: calc(30px * var(--font-scale));
@@ -2164,7 +2164,7 @@ scrollbar button {
 /* Now Playing origin badge: Local vs Cloud. Shown above the track title.
    Centering is done via halign in C++ code (gtk_widget_set_halign). */
 .now-playing-origin {
-    font-size: 9px;
+    font-size: var(--font-caption2);
     font-weight: var(--font-weight-semibold);
     letter-spacing: 0.4px;
     text-transform: uppercase;
@@ -2175,14 +2175,14 @@ scrollbar button {
 
 .now-playing-origin-local {
     color: var(--text-tertiary);
-    background: rgba(128, 128, 128, 0.15);
-    border: 1px solid rgba(128, 128, 128, 0.3);
+    background: var(--overlay-8);
+    border: 1px solid var(--border-subtle);
 }
 
 .now-playing-origin-cloud {
-    color: #6366f1;
-    background: rgba(99, 102, 241, 0.15);
-    border: 1px solid rgba(99, 102, 241, 0.35);
+    color: var(--accent-color);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
 }
 
 .search-header-entry entry {
@@ -2248,9 +2248,16 @@ scrollbar button {
     min-width: 28px;
     min-height: 28px;
     padding: 0;
-    margin-left: 2px;
     border-radius: var(--radius-control);
     color: var(--text-tertiary);
+}
+
+.songs-filter-clear:dir(ltr) {
+    margin-left: 2px;
+}
+
+.songs-filter-clear:dir(rtl) {
+    margin-right: 2px;
 }
 
 .songs-filter-clear:hover {
@@ -2465,12 +2472,12 @@ searchentry:focus,
 
 /* Cloud source badge overlaid on track-row artwork for remote (cloud) tracks. */
 .track-row-source-badge {
-    color: #6366f1;
-    background: rgba(99, 102, 241, 0.12);
-    border: 1px solid rgba(99, 102, 241, 0.35);
+    color: var(--accent-color);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
     border-radius: 6px;
     padding: 2px 6px;
-    font-size: 10px;
+    font-size: var(--font-caption2);
     font-weight: var(--font-weight-semibold);
     letter-spacing: 0;
     min-width: 18px;
