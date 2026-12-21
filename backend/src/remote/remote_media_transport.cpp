@@ -346,7 +346,9 @@ Result<std::vector<uint8_t>> RemoteMediaTransport::download_range(
                     RemoteErrorCode::Forbidden, "redirect host not allowed");
             }
             body.clear();
-            range_header.clear();  // range applies to the original request only
+            // Keep the Range header across redirects: the final CDN object is
+            // the one being ranged. Dropping it would make the CDN return the
+            // whole file, corrupting chunked playback.
             current_token.reset();  // never forward bearer token after redirect
             url = loc;
             continue;
@@ -364,8 +366,23 @@ Result<std::vector<uint8_t>> RemoteMediaTransport::download_range(
                 classify_http(static_cast<int>(http_code), retry));
         }
 
-        // Success: return the body. For a 206, body is the requested range.
+        // Success: for a 206 the body is the requested range. A 200 means the
+        // server ignored Range and sent the whole object; slice the requested
+        // window so callers still receive range-correct bytes.
         std::vector<uint8_t> data(body.begin(), body.end());
+        if (http_code == 200 && !range_header.empty()) {
+            const uint64_t requested = end - start + 1;
+            if (data.size() <= start) {
+                data.clear();
+            } else {
+                const uint64_t available =
+                    static_cast<uint64_t>(data.size()) - start;
+                const uint64_t take = std::min(requested, available);
+                data = std::vector<uint8_t>(
+                    data.begin() + static_cast<std::ptrdiff_t>(start),
+                    data.begin() + static_cast<std::ptrdiff_t>(start + take));
+            }
+        }
         return Result<std::vector<uint8_t>>::ok(std::move(data));
     }
     return Result<std::vector<uint8_t>>::fail(
