@@ -203,6 +203,21 @@ add_test(NAME remote_queue_tests COMMAND test_remote_queue)
 set_tests_properties(remote_queue_tests PROPERTIES
     ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
 
+# RAM stream cache tests (spec 7).
+add_executable(test_remote_ram_cache
+    test_remote_ram_cache.cpp
+)
+target_link_libraries(test_remote_ram_cache PRIVATE
+    lollypop-backend
+    lollypop-storage
+    ${SQLITE3_LIBRARIES}
+    ${GLIB_LIBRARIES}
+    ${GIO_LIBRARIES}
+    GTest::gtest
+    GTest::gtest_main
+)
+add_test(NAME remote_ram_cache_tests COMMAND test_remote_ram_cache)
+
 # Network streaming probe (manual/opt-in; skips without a URL source).
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
