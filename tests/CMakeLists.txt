@@ -218,6 +218,21 @@ target_link_libraries(test_remote_ram_cache PRIVATE
 )
 add_test(NAME remote_ram_cache_tests COMMAND test_remote_ram_cache)
 
+# Prefetch scheduler tests (spec 7.5).
+add_executable(test_prefetch_scheduler
+    test_prefetch_scheduler.cpp
+)
+target_link_libraries(test_prefetch_scheduler PRIVATE
+    lollypop-backend
+    lollypop-storage
+    ${SQLITE3_LIBRARIES}
+    ${GLIB_LIBRARIES}
+    ${GIO_LIBRARIES}
+    GTest::gtest
+    GTest::gtest_main
+)
+add_test(NAME prefetch_scheduler_tests COMMAND test_prefetch_scheduler)
+
 # Network streaming probe (manual/opt-in; skips without a URL source).
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
