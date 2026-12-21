@@ -43,6 +43,19 @@ public:
     void handle_scroll(GtkAdjustment* adjustment);
 
 private:
+    enum class SearchScope { All, Songs, Albums, Artists };
+
+    struct AlbumSectionEntry {
+        std::string album;
+        std::string artist;
+        int track_count = 0;
+    };
+
+    struct ArtistSectionEntry {
+        std::string artist;
+        int track_count = 0;
+    };
+
     struct WidgetDeleter {
         void operator()(GtkWidget* w) const {
             if (w) g_object_unref(w);
@@ -58,6 +71,13 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> upload_button_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_state_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_desc_;
+
+    // Scope filter chips (All / Songs / Albums / Artists).
+    std::unique_ptr<GtkWidget, WidgetDeleter> scope_box_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> scope_all_btn_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> scope_songs_btn_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> scope_albums_btn_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> scope_artists_btn_;
 
     // Upload dialog widgets
     GtkWidget* upload_dialog_ = nullptr;
@@ -82,10 +102,17 @@ private:
     std::vector<std::string> result_track_ids_;
     std::string current_query_;
     uint64_t current_generation_ = 0;
-    size_t loaded_count_ = 0;
-    size_t total_count_ = 0;
-    static constexpr size_t PAGE_SIZE = track_list_metrics::kPageSize;
-    std::vector<Track> remaining_tracks_;
+
+    // Sectioned result data (populated by apply_sectioned_results).
+    std::vector<Track> top_results_;   // first N most-relevant tracks
+    std::vector<Track> songs_;         // all tracks
+    std::vector<AlbumSectionEntry> albums_;   // unique (album, artist) pairs
+    std::vector<ArtistSectionEntry> artists_; // unique artists + track count
+    SearchScope scope_ = SearchScope::All;
+
+    // Debounce: pending query text and the GLib timeout source id.
+    std::string pending_query_;
+    guint debounce_source_id_ = 0;
 
     // Plain C++ object: GWeakRef must not be used on `this`. Main-thread
     // callbacks test the token before touching the page.
@@ -93,16 +120,35 @@ private:
     guint idle_source_id_ = 0;
 
     void setup_ui();
+    void setup_search_header();
     void set_content(GtkWidget* child);
-    void apply_search_results(uint64_t generation, std::vector<Track>&& tracks);
-    void append_tracks(std::vector<Track>&& tracks);
+    void apply_sectioned_results(uint64_t generation, std::vector<Track>&& tracks);
+    void rebuild_list();
     void clear_rows();
+    size_t track_index_of(const std::string& track_id) const;
     void show_empty_state(const std::string& message);
-    void load_more();
 
     void on_track_played(const Track& track, size_t index);
     void on_track_liked(const Track& track, bool liked);
+    void on_album_played(const AlbumSectionEntry& entry);
+    void on_artist_played(const ArtistSectionEntry& entry);
     void on_search_activated();
+    void on_scope_all();
+    void on_scope_songs();
+    void on_scope_albums();
+    void on_scope_artists();
+    void set_scope(SearchScope scope);
+    void update_scope_buttons();
+
+    // Debounce: returns G_SOURCE_REMOVE after firing a single search.
+    static gboolean on_debounce_timeout(gpointer data);
+    void cancel_debounce();
+
+    std::vector<std::string> track_ids_for_album(
+        const std::string& album_name) const;
+    std::vector<std::string> track_ids_for_artist(
+        const std::string& artist_name) const;
+
     void on_upload_clicked();
     void on_upload_download();
     void on_upload_download_finished(const std::string& out,

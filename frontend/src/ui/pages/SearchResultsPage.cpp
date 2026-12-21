@@ -16,6 +16,7 @@
 #include <mutex>
 #include <sstream>
 #include <thread>
+#include <unordered_set>
 
 namespace lollypop {
 
@@ -123,11 +124,13 @@ void SearchResultsPage::setup_ui() {
     g_signal_connect(search_entry_.get(), "search-changed",
                      G_CALLBACK(+[](GtkSearchEntry* entry, gpointer user_data) {
                          auto* self = static_cast<SearchResultsPage*>(user_data);
+                         self->cancel_debounce();
                          const char* text = gtk_editable_get_text(
                              GTK_EDITABLE(entry));
-                         if (!text || *text == '\0') {
-                             self->on_search_activated();
-                         }
+                         self->pending_query_ = text ? text : "";
+                         // Debounce: avoid launching a search on every keystroke.
+                         self->debounce_source_id_ = g_timeout_add(
+                             250, on_debounce_timeout, self);
                      }),
                      this);
     gtk_box_append(GTK_BOX(header_box_.get()), search_entry_.get());
@@ -160,6 +163,8 @@ void SearchResultsPage::setup_ui() {
     gtk_label_set_xalign(GTK_LABEL(query_label_.get()), 0.0);
     gtk_widget_set_visible(query_label_.get(), TRUE);
     gtk_box_append(GTK_BOX(header_box_.get()), query_label_.get());
+
+    setup_search_header();
 
     safe_box_append(GTK_BOX(root), header_box_.get());
 
@@ -215,6 +220,72 @@ void SearchResultsPage::setup_ui() {
     set_content(empty_state_.get());
 }
 
+void SearchResultsPage::setup_search_header() {
+    scope_box_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6));
+    g_object_ref_sink(scope_box_.get());
+    gtk_widget_add_css_class(scope_box_.get(), "search-scope-box");
+    gtk_widget_set_halign(scope_box_.get(), GTK_ALIGN_START);
+    gtk_widget_set_valign(scope_box_.get(), GTK_ALIGN_CENTER);
+    gtk_widget_set_visible(scope_box_.get(), TRUE);
+
+    auto make_scope_btn = [this](const char* label, bool active)
+        -> GtkWidget* {
+        auto* btn = gtk_toggle_button_new_with_label(label);
+        gtk_widget_add_css_class(btn, "pill");
+        gtk_widget_add_css_class(btn, "search-scope-chip");
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(btn), active);
+        gtk_widget_set_visible(btn, TRUE);
+        return btn;
+    };
+
+    scope_all_btn_ = std::unique_ptr<GtkWidget, WidgetDeleter>(
+        make_scope_btn("All", true));
+    scope_songs_btn_ = std::unique_ptr<GtkWidget, WidgetDeleter>(
+        make_scope_btn("Songs", false));
+    scope_albums_btn_ = std::unique_ptr<GtkWidget, WidgetDeleter>(
+        make_scope_btn("Albums", false));
+    scope_artists_btn_ = std::unique_ptr<GtkWidget, WidgetDeleter>(
+        make_scope_btn("Artists", false));
+
+    gtk_box_append(GTK_BOX(scope_box_.get()), scope_all_btn_.get());
+    gtk_box_append(GTK_BOX(scope_box_.get()), scope_songs_btn_.get());
+    gtk_box_append(GTK_BOX(scope_box_.get()), scope_albums_btn_.get());
+    gtk_box_append(GTK_BOX(scope_box_.get()), scope_artists_btn_.get());
+
+    // Wire toggled signals to scope handlers (active-only to avoid firing on
+    // deactivate when another chip is pressed).
+    g_signal_connect(scope_all_btn_.get(), "toggled",
+                     G_CALLBACK(+[](GtkToggleButton* b, gpointer user_data) {
+                         if (!gtk_toggle_button_get_active(b)) return;
+                         auto* self = static_cast<SearchResultsPage*>(user_data);
+                         self->on_scope_all();
+                     }),
+                     this);
+    g_signal_connect(scope_songs_btn_.get(), "toggled",
+                     G_CALLBACK(+[](GtkToggleButton* b, gpointer user_data) {
+                         if (!gtk_toggle_button_get_active(b)) return;
+                         auto* self = static_cast<SearchResultsPage*>(user_data);
+                         self->on_scope_songs();
+                     }),
+                     this);
+    g_signal_connect(scope_albums_btn_.get(), "toggled",
+                     G_CALLBACK(+[](GtkToggleButton* b, gpointer user_data) {
+                         if (!gtk_toggle_button_get_active(b)) return;
+                         auto* self = static_cast<SearchResultsPage*>(user_data);
+                         self->on_scope_albums();
+                     }),
+                     this);
+    g_signal_connect(scope_artists_btn_.get(), "toggled",
+                     G_CALLBACK(+[](GtkToggleButton* b, gpointer user_data) {
+                         if (!gtk_toggle_button_get_active(b)) return;
+                         auto* self = static_cast<SearchResultsPage*>(user_data);
+                         self->on_scope_artists();
+                     }),
+                     this);
+
+    gtk_box_append(GTK_BOX(header_box_.get()), scope_box_.get());
+}
+
 void SearchResultsPage::set_content(GtkWidget* child) {
     if (!content_area_ || !child) return;
 
@@ -235,16 +306,14 @@ void SearchResultsPage::set_content(GtkWidget* child) {
 void SearchResultsPage::search(const std::string& query, uint64_t generation) {
     current_query_ = query;
     current_generation_ = generation;
-    clear_rows();
-    remaining_tracks_.clear();
-    result_track_ids_.clear();
-    loaded_count_ = 0;
-    total_count_ = 0;
 
-    // Keep the search entry in sync with the query being executed.
+    // This call is authoritative: cancel any pending debounced search.
+    cancel_debounce();
+
+    // Sync the search entry with the query being executed.
     if (search_entry_) {
         gtk_editable_set_text(GTK_EDITABLE(search_entry_.get()),
-                                  query.c_str());
+                              query.c_str());
     }
 
     if (query_label_) {
@@ -288,8 +357,8 @@ void SearchResultsPage::search(const std::string& query, uint64_t generation) {
             [](gpointer data) -> gboolean {
                 auto* p = static_cast<SearchResultPayload*>(data);
                 if (p->alive && *p->alive && p->page) {
-                    p->page->apply_search_results(p->generation,
-                                                  std::move(p->tracks));
+                    p->page->apply_sectioned_results(
+                        p->generation, std::move(p->tracks));
                 }
                 return G_SOURCE_REMOVE;
             },
@@ -297,47 +366,235 @@ void SearchResultsPage::search(const std::string& query, uint64_t generation) {
     }).detach();
 }
 
-void SearchResultsPage::apply_search_results(uint64_t generation,
-                                             std::vector<Track>&& tracks) {
+gboolean SearchResultsPage::on_debounce_timeout(gpointer data) {
+    auto* self = static_cast<SearchResultsPage*>(data);
+    self->debounce_source_id_ = 0;
+    if (self->alive_ && *self->alive_ && !self->pending_query_.empty()) {
+        self->search(self->pending_query_, ++self->current_generation_);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+void SearchResultsPage::cancel_debounce() {
+    if (debounce_source_id_ != 0) {
+        g_source_remove(debounce_source_id_);
+        debounce_source_id_ = 0;
+    }
+}
+
+void SearchResultsPage::apply_sectioned_results(uint64_t generation,
+                                                std::vector<Track>&& tracks) {
     if (generation != current_generation_) return;  // Stale result
 
-    total_count_ = tracks.size();
+    // Clear prior section data.
+    top_results_.clear();
+    songs_.clear();
+    albums_.clear();
+    artists_.clear();
+    result_track_ids_.clear();
+
     if (tracks.empty()) {
         show_empty_state("No results found for \"" + current_query_ + "\"");
         return;
     }
 
-    // Keep the full result order, including pages not loaded yet, so any row
-    // click seeds the queue with the rest of the search results.
-    result_track_ids_.clear();
+    // Full ordered result set (relevance order from FTS).
     result_track_ids_.reserve(tracks.size());
     for (const auto& track : tracks) result_track_ids_.push_back(track.id);
 
-    size_t first = std::min(PAGE_SIZE, tracks.size());
-    std::vector<Track> page(tracks.begin(), tracks.begin() + first);
-    remaining_tracks_.assign(tracks.begin() + first, tracks.end());
-    append_tracks(std::move(page));
+    // Top Results: first 5 most relevant tracks.
+    size_t top_count = std::min<size_t>(5, tracks.size());
+    top_results_.assign(tracks.begin(), tracks.begin() + top_count);
+
+    // Songs: all tracks.
+    songs_ = tracks;
+
+    // Albums: unique (album, artist) pairs, in first-appearance order.
+    {
+        std::unordered_set<std::string> seen_albums;
+        for (const auto& track : tracks) {
+            if (track.album.empty()) continue;
+            std::string key = track.album + "||" + track.artist;
+            if (!seen_albums.insert(key).second) continue;
+            albums_.push_back(AlbumSectionEntry{track.album, track.artist, 0});
+        }
+        // Count tracks per album.
+        for (auto& a : albums_) {
+            a.track_count = static_cast<int>(
+                std::count_if(tracks.begin(), tracks.end(),
+                              [&a](const Track& t) { return t.album == a.album; }));
+        }
+    }
+
+    // Artists: unique artists, in first-appearance order, with track count.
+    {
+        std::unordered_set<std::string> seen_artists;
+        for (const auto& track : tracks) {
+            if (track.artist.empty()) continue;
+            if (!seen_artists.insert(track.artist).second) continue;
+            artists_.push_back(ArtistSectionEntry{track.artist, 0});
+        }
+        for (auto& ar : artists_) {
+            ar.track_count = static_cast<int>(
+                std::count_if(tracks.begin(), tracks.end(),
+                              [&ar](const Track& t) { return t.artist == ar.artist; }));
+        }
+    }
+
+    rebuild_list();
 }
 
-void SearchResultsPage::append_tracks(std::vector<Track>&& tracks) {
-    if (tracks.empty()) return;
+void SearchResultsPage::rebuild_list() {
+    clear_rows();
+
+    bool has_results = !top_results_.empty() || !songs_.empty() ||
+                       !albums_.empty() || !artists_.empty();
+    if (!has_results) {
+        show_empty_state("No results found for \"" + current_query_ + "\"");
+        return;
+    }
 
     set_content(list_box_.get());
 
-    for (size_t i = 0; i < tracks.size(); ++i) {
-        const size_t index = loaded_count_ + i;
+    auto add_section = [this](const char* title, bool visible) {
+        if (!visible) return;
+        GtkWidget* header = gtk_label_new(title);
+        gtk_widget_add_css_class(header, "search-section-header");
+        gtk_label_set_xalign(GTK_LABEL(header), 0.0);
+        gtk_widget_set_hexpand(header, TRUE);
+        gtk_widget_set_margin_start(header, 24);
+        gtk_widget_set_margin_end(header, 24);
+        gtk_widget_set_margin_top(header, 12);
+        gtk_widget_set_margin_bottom(header, 6);
+        gtk_widget_set_visible(header, TRUE);
+        safe_list_box_append(GTK_LIST_BOX(list_box_.get()), header);
+    };
+
+    auto add_track_row = [this](const Track& track, int number) {
         auto row = std::make_unique<TrackRow>(
-            main_window_, tracks[i], static_cast<int>(index + 1));
+            main_window_, track, number);
+        const std::string track_id = track.id;
         row->set_play_callback(
-            [this, index](const Track& t) { on_track_played(t, index); });
+            [this, track_id](const Track& t) {
+                on_track_played(t, track_index_of(track_id));
+            });
         row->set_like_callback(
             [this](const Track& t, bool liked) { on_track_liked(t, liked); });
-
         GtkWidget* w = row->get_widget();
         safe_list_box_append(GTK_LIST_BOX(list_box_.get()), w);
         track_rows_.push_back(std::move(row));
+    };
+
+    // Top Results section.
+    add_section("Top Results",
+                scope_ == SearchScope::All || scope_ == SearchScope::Songs);
+    int number = 1;
+    if (scope_ == SearchScope::All || scope_ == SearchScope::Songs) {
+        for (const auto& track : top_results_) {
+            add_track_row(track, number++);
+        }
     }
-    loaded_count_ += tracks.size();
+
+    // Songs section.
+    add_section("Songs",
+                scope_ == SearchScope::All || scope_ == SearchScope::Songs);
+    if (scope_ == SearchScope::All || scope_ == SearchScope::Songs) {
+        for (const auto& track : songs_) {
+            add_track_row(track, number++);
+        }
+    }
+
+    // Albums section.
+    add_section("Albums",
+                scope_ == SearchScope::All || scope_ == SearchScope::Albums);
+    if (scope_ == SearchScope::All || scope_ == SearchScope::Albums) {
+        for (const auto& entry : albums_) {
+            auto* row = gtk_list_box_row_new();
+            gtk_widget_add_css_class(row, "search-section-row");
+            auto* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+            gtk_widget_set_hexpand(box, TRUE);
+            auto* label = gtk_label_new(
+                (entry.album + " — " + entry.artist).c_str());
+            gtk_label_set_xalign(GTK_LABEL(label), 0.0);
+            gtk_widget_set_hexpand(label, TRUE);
+            auto* count_label = gtk_label_new(
+                (std::to_string(entry.track_count) + " tracks").c_str());
+            gtk_label_set_xalign(GTK_LABEL(count_label), 1.0);
+            gtk_box_append(GTK_BOX(box), label);
+            gtk_box_append(GTK_BOX(box), count_label);
+            gtk_box_append(GTK_BOX(row), box);
+            // Page pointer retrieved by the click handler from row data.
+            g_object_set_data(G_OBJECT(row), "search-page", this);
+            auto* entry_copy = new AlbumSectionEntry(entry);
+            g_object_set_data_full(G_OBJECT(row), "section-entry", entry_copy,
+                                   [](gpointer d) {
+                                       delete static_cast<AlbumSectionEntry*>(d);
+                                   });
+            auto* gesture = gtk_gesture_click_new();
+            gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(gesture));
+            g_signal_connect(gesture, "pressed", G_CALLBACK(
+                +[](GtkGestureClick* gesture, int /*n_press*/, double /*x*/,
+                     double /*y*/, gpointer user_data) {
+                    auto* self = static_cast<SearchResultsPage*>(user_data);
+                    GtkWidget* row = gtk_event_controller_get_widget(
+                        GTK_EVENT_CONTROLLER(gesture));
+                    auto* entry = static_cast<AlbumSectionEntry*>(
+                        g_object_get_data(G_OBJECT(row), "section-entry"));
+                    if (entry) self->on_album_played(*entry);
+                }),
+                this);
+            gtk_widget_set_visible(row, TRUE);
+            gtk_widget_set_visible(box, TRUE);
+            gtk_widget_set_visible(label, TRUE);
+            gtk_widget_set_visible(count_label, TRUE);
+            gtk_list_box_append(GTK_LIST_BOX(list_box_.get()), row);
+        }
+    }
+
+    // Artists section.
+    add_section("Artists",
+                scope_ == SearchScope::All || scope_ == SearchScope::Artists);
+    if (scope_ == SearchScope::All || scope_ == SearchScope::Artists) {
+        for (const auto& entry : artists_) {
+            auto* row = gtk_list_box_row_new();
+            gtk_widget_add_css_class(row, "search-section-row");
+            auto* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+            gtk_widget_set_hexpand(box, TRUE);
+            auto* label = gtk_label_new(entry.artist.c_str());
+            gtk_label_set_xalign(GTK_LABEL(label), 0.0);
+            gtk_widget_set_hexpand(label, TRUE);
+            auto* count_label = gtk_label_new(
+                (std::to_string(entry.track_count) + " tracks").c_str());
+            gtk_label_set_xalign(GTK_LABEL(count_label), 1.0);
+            gtk_box_append(GTK_BOX(box), label);
+            gtk_box_append(GTK_BOX(box), count_label);
+            gtk_box_append(GTK_BOX(row), box);
+            g_object_set_data(G_OBJECT(row), "search-page", this);
+            auto* entry_copy = new ArtistSectionEntry(entry);
+            g_object_set_data_full(G_OBJECT(row), "section-entry", entry_copy,
+                                   [](gpointer d) {
+                                       delete static_cast<ArtistSectionEntry*>(d);
+                                   });
+            auto* gesture = gtk_gesture_click_new();
+            gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(gesture));
+            g_signal_connect(gesture, "pressed", G_CALLBACK(
+                +[](GtkGestureClick* gesture, int /*n_press*/, double /*x*/,
+                     double /*y*/, gpointer user_data) {
+                    auto* self = static_cast<SearchResultsPage*>(user_data);
+                    GtkWidget* row = gtk_event_controller_get_widget(
+                        GTK_EVENT_CONTROLLER(gesture));
+                    auto* entry = static_cast<ArtistSectionEntry*>(
+                        g_object_get_data(G_OBJECT(row), "section-entry"));
+                    if (entry) self->on_artist_played(*entry);
+                }),
+                this);
+            gtk_widget_set_visible(row, TRUE);
+            gtk_widget_set_visible(box, TRUE);
+            gtk_widget_set_visible(label, TRUE);
+            gtk_widget_set_visible(count_label, TRUE);
+            gtk_list_box_append(GTK_LIST_BOX(list_box_.get()), row);
+        }
+    }
 }
 
 void SearchResultsPage::clear_rows() {
@@ -355,25 +612,15 @@ void SearchResultsPage::show_empty_state(const std::string& message) {
     set_content(empty_state_.get());
 }
 
-void SearchResultsPage::load_more() {
-    if (loaded_count_ >= total_count_ || remaining_tracks_.empty()) return;
-
-    size_t take = std::min(PAGE_SIZE, remaining_tracks_.size());
-    std::vector<Track> batch(remaining_tracks_.begin(),
-                             remaining_tracks_.begin() + take);
-    remaining_tracks_.erase(remaining_tracks_.begin(),
-                            remaining_tracks_.begin() + take);
-    append_tracks(std::move(batch));
+void SearchResultsPage::handle_scroll(GtkAdjustment* /*adjustment*/) {
+    // All results are loaded up front; no lazy-loading scroll handling needed.
 }
 
-void SearchResultsPage::handle_scroll(GtkAdjustment* adjustment) {
-    if (!adjustment) return;
-    double value = gtk_adjustment_get_value(adjustment);
-    double upper = gtk_adjustment_get_upper(adjustment);
-    double page_size = gtk_adjustment_get_page_size(adjustment);
-    if (value + page_size >= upper - 240.0) {
-        load_more();
+size_t SearchResultsPage::track_index_of(const std::string& track_id) const {
+    for (size_t i = 0; i < songs_.size(); ++i) {
+        if (songs_[i].id == track_id) return i;
     }
+    return 0;
 }
 
 void SearchResultsPage::on_track_played(const Track& /*track*/, size_t index) {
@@ -388,6 +635,66 @@ void SearchResultsPage::on_track_played(const Track& /*track*/, size_t index) {
 void SearchResultsPage::on_track_liked(const Track& track, bool /*liked*/) {
     if (library_service_) {
         library_service_->toggle_like(track.id);
+    }
+}
+
+void SearchResultsPage::set_scope(SearchScope scope) {
+    scope_ = scope;
+    update_scope_buttons();
+    rebuild_list();
+}
+
+void SearchResultsPage::update_scope_buttons() {
+    auto set_active = [](GtkWidget* btn, bool active) {
+        if (!btn) return;
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(btn), active);
+    };
+    set_active(scope_all_btn_.get(), scope_ == SearchScope::All);
+    set_active(scope_songs_btn_.get(), scope_ == SearchScope::Songs);
+    set_active(scope_albums_btn_.get(), scope_ == SearchScope::Albums);
+    set_active(scope_artists_btn_.get(), scope_ == SearchScope::Artists);
+}
+
+void SearchResultsPage::on_scope_all() { set_scope(SearchScope::All); }
+void SearchResultsPage::on_scope_songs() { set_scope(SearchScope::Songs); }
+void SearchResultsPage::on_scope_albums() { set_scope(SearchScope::Albums); }
+void SearchResultsPage::on_scope_artists() { set_scope(SearchScope::Artists); }
+
+std::vector<std::string> SearchResultsPage::track_ids_for_album(
+    const std::string& album_name) const {
+    std::vector<std::string> ids;
+    for (const auto& t : songs_) {
+        if (t.album == album_name) ids.push_back(t.id);
+    }
+    return ids;
+}
+
+std::vector<std::string> SearchResultsPage::track_ids_for_artist(
+    const std::string& artist_name) const {
+    std::vector<std::string> ids;
+    for (const auto& t : songs_) {
+        if (t.artist == artist_name) ids.push_back(t.id);
+    }
+    return ids;
+}
+
+void SearchResultsPage::on_album_played(const AlbumSectionEntry& entry) {
+    auto ids = track_ids_for_album(entry.album);
+    if (ids.empty()) return;
+    if (auto* backend = main_window_->get_backend()) {
+        if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
+            player->play_tracks(ids, 0);
+        }
+    }
+}
+
+void SearchResultsPage::on_artist_played(const ArtistSectionEntry& entry) {
+    auto ids = track_ids_for_artist(entry.artist);
+    if (ids.empty()) return;
+    if (auto* backend = main_window_->get_backend()) {
+        if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
+            player->play_tracks(ids, 0);
+        }
     }
 }
 
@@ -752,6 +1059,8 @@ void SearchResultsPage::on_upload_download_finished(const std::string& out,
 }
 
 void SearchResultsPage::on_search_activated() {
+    // Enter/Activate is an explicit search: cancel any pending debounce first.
+    cancel_debounce();
     if (!library_service_) return;
     const char* text = gtk_editable_get_text(
         GTK_EDITABLE(search_entry_.get()));
