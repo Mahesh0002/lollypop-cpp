@@ -11,6 +11,7 @@
 #include <optional>
 #include <vector>
 
+#include "media_source.hpp"
 #include "types.hpp"
 
 namespace lollypop {
@@ -32,6 +33,12 @@ public:
     using VizSamplesCallback = std::function<void(const float* samples,
                                                    size_t count)>;
     using TrackSwappedCallback = std::function<void(const std::string& new_path)>;
+    // [NEW] Asynchronous load lifecycle (spec 5.1). request_id is the engine
+    // load generation returned by load_source().
+    using LoadStateCallback = std::function<void(uint64_t request_id,
+                                                 LoadState state,
+                                                 const std::string& error)>;
+    using BufferingProgressCallback = std::function<void(int percent)>;
 
     AudioEngine();
     ~AudioEngine();
@@ -44,6 +51,11 @@ public:
 
     // Playback control
     bool load_track(const std::string& file_path);
+    // [NEW] Non-blocking source load. Returns the engine request ID
+    // immediately; completion is reported via the load-state callback on the
+    // main context. Never blocks the caller on GStreamer state waits.
+    uint64_t load_source(const MediaSource& source, const LoadOptions& options);
+    void cancel_load(uint64_t request_id);
     void play();
     void pause();
     void stop();
@@ -89,6 +101,8 @@ public:
     void set_error_callback(ErrorCallback cb);
     void set_viz_samples_callback(VizSamplesCallback cb);
     void set_track_swapped_callback(TrackSwappedCallback cb);
+    void set_load_state_callback(LoadStateCallback cb);
+    void set_buffering_progress_callback(BufferingProgressCallback cb);
 
 private:
     struct Impl;

@@ -968,6 +968,171 @@ void MprisManager::previous() {
     impl_->call_active_async("Previous");
 }
 
+namespace {
+// Read one string field from an MPRIS metadata dict (a{sv}).
+std::string meta_string(GVariant* dict, const char* key) {
+    const gchar* text = nullptr;
+    if (g_variant_lookup(dict, key, "&s", &text) && text != nullptr) {
+        return text;
+    }
+    return "";
+}
+
+std::string meta_first_artist(GVariant* dict, const char* key) {
+    // xesam:artist is "as"; a plain string is also tolerated.
+    const std::string plain = meta_string(dict, key);
+    if (!plain.empty()) return plain;
+    GVariant* artists = g_variant_lookup_value(dict, key, G_VARIANT_TYPE_STRING_ARRAY);
+    if (artists == nullptr) return "";
+    std::string joined;
+    GVariantIter iter;
+    g_variant_iter_init(&iter, artists);
+    const gchar* text = nullptr;
+    while (g_variant_iter_next(&iter, "&s", &text)) {
+        if (text == nullptr || *text == '\0') continue;
+        if (!joined.empty()) joined += ", ";
+        joined += text;
+    }
+    g_variant_unref(artists);
+    return joined;
+}
+}  // namespace
+
+bool MprisManager::active_supports_tracklist() const {
+    const Impl::PlayerEntry* entry = impl_->find(impl_->active_name);
+    if (entry == nullptr || !impl_->bus) return false;
+    const std::string dest = entry->info.unique_name.empty()
+                                 ? entry->info.dbus_name
+                                 : entry->info.unique_name;
+    GError* error = nullptr;
+    GVariant* result = g_dbus_connection_call_sync(
+        impl_->bus->gobj(), dest.c_str(), "/org/mpris/MediaPlayer2",
+        "org.freedesktop.DBus.Properties", "Get",
+        g_variant_new("(ss)", "org.mpris.MediaPlayer2.TrackList", "Tracks"),
+        nullptr, G_DBUS_CALL_FLAGS_NONE, 1500, impl_->cancellable_->gobj(),
+        &error);
+    if (error != nullptr) {
+        g_error_free(error);
+        return false;
+    }
+    if (result != nullptr) g_variant_unref(result);
+    return true;
+}
+
+std::vector<MprisTrackEntry> MprisManager::get_active_tracklist() const {
+    std::vector<MprisTrackEntry> tracks;
+    const Impl::PlayerEntry* entry = impl_->find(impl_->active_name);
+    if (entry == nullptr || !impl_->bus) return tracks;
+    const std::string dest = entry->info.unique_name.empty()
+                                 ? entry->info.dbus_name
+                                 : entry->info.unique_name;
+
+    // Tracks property (ao).
+    GError* error = nullptr;
+    GVariant* props = g_dbus_connection_call_sync(
+        impl_->bus->gobj(), dest.c_str(), "/org/mpris/MediaPlayer2",
+        "org.freedesktop.DBus.Properties", "Get",
+        g_variant_new("(ss)", "org.mpris.MediaPlayer2.TrackList", "Tracks"),
+        nullptr, G_DBUS_CALL_FLAGS_NONE, 1500, impl_->cancellable_->gobj(),
+        &error);
+    if (error != nullptr) {
+        g_error_free(error);
+        return tracks;
+    }
+    std::vector<std::string> ids;
+    {
+        GVariant* inner = nullptr;
+        g_variant_get(props, "(v)", &inner);
+        if (inner != nullptr) {
+            GVariantIter iter;
+            g_variant_iter_init(&iter, inner);
+            const gchar* text = nullptr;
+            while (g_variant_iter_next(&iter, "&o", &text)) {
+                if (text != nullptr && *text != '\0') ids.emplace_back(text);
+            }
+            g_variant_unref(inner);
+        }
+    }
+    g_variant_unref(props);
+    if (ids.empty()) return tracks;
+
+    // GetTracksMetadata(ao) -> (a{sa{sv}}).
+    GVariantBuilder ids_builder;
+    g_variant_builder_init(&ids_builder, G_VARIANT_TYPE("ao"));
+    for (const std::string& id : ids) {
+        g_variant_builder_add(&ids_builder, "o", id.c_str());
+    }
+    GVariant* ids_array = g_variant_builder_end(&ids_builder);
+    GVariantBuilder params_builder;
+    g_variant_builder_init(&params_builder, G_VARIANT_TYPE("(ao)"));
+    g_variant_builder_add_value(&params_builder, ids_array);
+    GVariant* params = g_variant_builder_end(&params_builder);
+
+    error = nullptr;
+    GVariant* result = g_dbus_connection_call_sync(
+        impl_->bus->gobj(), dest.c_str(), "/org/mpris/MediaPlayer2",
+        "org.mpris.MediaPlayer2.TrackList", "GetTracksMetadata", params,
+        G_VARIANT_TYPE("(a{sa{sv}})"), G_DBUS_CALL_FLAGS_NONE, 1500,
+        impl_->cancellable_->gobj(), &error);
+    g_variant_unref(params);
+    if (error != nullptr) {
+        g_error_free(error);
+        return tracks;
+    }
+    GVariant* metadata_list = nullptr;
+    g_variant_get(result, "(@a{sa{sv}})", &metadata_list);
+    if (metadata_list != nullptr) {
+        GVariantIter iter;
+        g_variant_iter_init(&iter, metadata_list);
+        GVariant* dict = nullptr;
+        while (g_variant_iter_next(&iter, "@a{sa{sv}}", &dict)) {
+            MprisTrackEntry track;
+            track.id = meta_string(dict, "mpris:trackid");
+            if (track.id.empty()) {
+                // Fall back to the id requested at this position.
+                const size_t index = tracks.size();
+                if (index < ids.size()) track.id = ids[index];
+            }
+            track.title = meta_string(dict, "xesam:title");
+            track.artist = meta_first_artist(dict, "xesam:artist");
+            if (track.artist.empty()) {
+                track.artist = meta_string(dict, "xesam:albumArtist");
+            }
+            track.album = meta_string(dict, "xesam:album");
+            track.art_url = meta_string(dict, "mpris:artUrl");
+            gint64 length_us = 0;
+            if (g_variant_lookup(dict, "mpris:length", "x", &length_us)) {
+                track.duration = static_cast<double>(length_us) / 1'000'000.0;
+            }
+            tracks.push_back(std::move(track));
+            g_variant_unref(dict);
+        }
+        g_variant_unref(metadata_list);
+    }
+    g_variant_unref(result);
+    return tracks;
+}
+
+bool MprisManager::goto_track(const std::string& track_id) {
+    const Impl::PlayerEntry* entry = impl_->find(impl_->active_name);
+    if (entry == nullptr || !impl_->bus || track_id.empty()) return false;
+    const std::string dest = entry->info.unique_name.empty()
+                                 ? entry->info.dbus_name
+                                 : entry->info.unique_name;
+    GError* error = nullptr;
+    GVariant* result = g_dbus_connection_call_sync(
+        impl_->bus->gobj(), dest.c_str(), "/org/mpris/MediaPlayer2",
+        "org.mpris.MediaPlayer2.TrackList", "GoTo",
+        g_variant_new("(o)", track_id.c_str()), nullptr,
+        G_DBUS_CALL_FLAGS_NONE, 1500, impl_->cancellable_->gobj(), &error);
+    if (error != nullptr) {
+        g_error_free(error);
+        return false;
+    }
+    if (result != nullptr) g_variant_unref(result);
+    return true;
+}
+
 void MprisManager::seek(double position_seconds) {
     Impl::PlayerEntry* entry = impl_->active_entry();
     if (!entry || !entry->player) return;

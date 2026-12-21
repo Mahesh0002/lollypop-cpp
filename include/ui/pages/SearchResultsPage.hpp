@@ -11,6 +11,8 @@
 #pragma once
 
 #include <gtk/gtk.h>
+#include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -51,9 +53,28 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> header_box_;
     std::unique_ptr<GtkWidget, WidgetDeleter> content_area_;
     std::unique_ptr<GtkWidget, WidgetDeleter> list_box_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> search_entry_;
     std::unique_ptr<GtkWidget, WidgetDeleter> query_label_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> upload_button_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_state_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_desc_;
+
+    // Upload dialog widgets
+    GtkWidget* upload_dialog_ = nullptr;
+    GtkWidget* upload_url_entry_ = nullptr;
+    GtkWidget* upload_album_check_ = nullptr;
+    GtkWidget* upload_status_label_ = nullptr;
+    GtkWidget* upload_download_btn_ = nullptr;
+    GtkWidget* upload_publish_btn_ = nullptr;
+
+    std::string pending_upload_query_;
+    bool pending_upload_album_ = false;
+
+    // Upload job generation: lets a stale idle callback (from a job started
+    // before the dialog was closed/re-opened) detect that it no longer
+    // applies to the current dialog.
+    std::atomic<uint64_t> upload_job_generation_{0};
+    guint upload_idle_source_id_ = 0;
 
     MainWindow* main_window_;
     ILibraryService* library_service_;
@@ -81,6 +102,19 @@ private:
 
     void on_track_played(const Track& track, size_t index);
     void on_track_liked(const Track& track, bool liked);
+    void on_search_activated();
+    void on_upload_clicked();
+    void on_upload_download();
+    void on_upload_download_finished(const std::string& out,
+                                     const std::string& err, int exit_code);
+    void on_upload_response(int response_id);
+    void run_upload_command(const std::vector<std::string>& args,
+                            std::string& out, std::string& err, int& exit_code);
+    void run_upload_command_popen(
+        const std::vector<std::string>& args,
+        std::string& out, std::string& err, int& exit_code,
+        const std::function<void(const std::string&)>& on_output = {});
+    void append_upload_log(const std::string& text);
 };
 
 } // namespace lollypop

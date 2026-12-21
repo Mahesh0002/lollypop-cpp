@@ -267,6 +267,14 @@ void RightNowPlaying::create_track_info() {
     gtk_widget_set_size_request(track_artist_label_, 0, -1);
     gtk_widget_set_visible(track_artist_label_, TRUE);
 
+    // Origin label: "Local" or "Cloud" — small badge above the title.
+    track_origin_label_ = gtk_label_new("Local");
+    gtk_widget_add_css_class(track_origin_label_, "now-playing-origin");
+    gtk_label_set_xalign(GTK_LABEL(track_origin_label_), 0.5);
+    gtk_widget_set_hexpand(track_origin_label_, TRUE);
+    gtk_widget_set_visible(track_origin_label_, TRUE);
+
+    safe_box_append(GTK_BOX(info_box), track_origin_label_);
     safe_box_append(GTK_BOX(info_box), track_title_label_);
     safe_box_append(GTK_BOX(info_box), track_artist_label_);
     safe_box_append(GTK_BOX(content_box_), info_box);
@@ -645,11 +653,15 @@ void RightNowPlaying::adapt_to_allocation(int width, int height) {
     }
 }
 
-void RightNowPlaying::update_track_info(const std::string& title,
+void RightNowPlaying::update_track_info(const std::string& track_id,
+                                        const std::string& title,
                                         const std::string& artist,
                                         const std::string& artwork_path) {
     gtk_label_set_text(GTK_LABEL(track_title_label_), title.c_str());
     gtk_label_set_text(GTK_LABEL(track_artist_label_), artist.c_str());
+
+    current_track_id_ = track_id;
+    set_track_origin(track_id);
 
     current_artwork_path_ = artwork_path;
     if (artwork_view_) {
@@ -663,6 +675,24 @@ void RightNowPlaying::update_track_info(const std::string& title,
             theme->set_artwork_tint_from_path(current_artwork_path_);
         }
     }
+}
+
+void RightNowPlaying::set_track_origin(const std::string& track_id) {
+    bool is_cloud = track_id.rfind("remote:", 0) == 0;
+    gtk_label_set_text(GTK_LABEL(track_origin_label_),
+                       is_cloud ? "Cloud" : "Local");
+    if (is_cloud) {
+        gtk_widget_add_css_class(track_origin_label_,
+                                 "now-playing-origin-cloud");
+        gtk_widget_remove_css_class(track_origin_label_,
+                                    "now-playing-origin-local");
+    } else {
+        gtk_widget_add_css_class(track_origin_label_,
+                                 "now-playing-origin-local");
+        gtk_widget_remove_css_class(track_origin_label_,
+                                    "now-playing-origin-cloud");
+    }
+    gtk_widget_set_visible(track_origin_label_, TRUE);
 }
 
 void RightNowPlaying::update_playback_position(double position,

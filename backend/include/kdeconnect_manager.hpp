@@ -55,6 +55,12 @@ public:
     bool ping_device(const std::string& device_id);
     bool ring_device(const std::string& device_id);
 
+    // Remote media control via the device's mprisremote object.
+    bool send_media_action(const std::string& device_id, const std::string& action);
+    bool seek_media(const std::string& device_id, int position_ms);
+    bool set_media_volume(const std::string& device_id, int percent);
+    bool set_media_player(const std::string& device_id, const std::string& player);
+
     void set_devices_changed_callback(DevicesChangedCallback cb);
 
 private:

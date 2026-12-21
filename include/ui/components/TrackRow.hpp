@@ -117,6 +117,7 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> duration_label_;
     std::unique_ptr<GtkWidget, WidgetDeleter> play_count_label_;
     std::unique_ptr<GtkWidget, WidgetDeleter> like_button_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> source_badge_;  // Cloud indicator for remote tracks
 
     MainWindow* main_window_;
     Track track_;

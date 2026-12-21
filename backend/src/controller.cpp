@@ -290,6 +290,8 @@ bool BackendController::initialize() {
     if (const auto value = storage_->get_preference("player.output_device")) {
         output_device_ = *value;
     }
+    load_remote_settings();
+
     bool shuffle = false;
     bool repeat = load_bool("player.repeat", false);
     bool repeat_one = load_bool("player.repeat_one", false);
@@ -616,6 +618,7 @@ void BackendController::initialize_deferred_services() {
     fetch_missing_artist_artwork();
 
     restore_saved_queue();
+    if (remote_service_ && remote_service_->enabled()) refresh_remote_catalogue();
 }
 
 void BackendController::restore_saved_queue() {
@@ -625,6 +628,96 @@ void BackendController::restore_saved_queue() {
         playing_ || !current_track_.id.empty()) {
         return;
     }
+    // [NEW] Queue v2 restore (spec 6.5). Falls through to the legacy v1
+    // path below when no valid v2 document exists.
+    {
+        std::optional<std::string> saved_v2;
+        {
+            std::lock_guard<std::mutex> lock(storage_mutex_);
+            if (storage_) saved_v2 = storage_->get_preference("player.queue.v2");
+        }
+        if (saved_v2) {
+            try {
+                json doc = json::parse(*saved_v2);
+                if (doc.value("version", 0) == 2 && doc.contains("entries") &&
+                    doc["entries"].is_array() && !doc["entries"].empty()) {
+                    std::vector<std::string> ids;
+                    std::vector<RemoteQueueMeta> metas;
+                    std::vector<std::string> local_ids;
+                    auto entries = doc["entries"];
+                    for (auto& e : entries) {
+                        std::string kind = e.value("kind", std::string{});
+                        if (kind == "local") {
+                            local_ids.push_back(e.value("track_id", std::string{}));
+                        }
+                    }
+                    std::unordered_set<std::string> existing_local;
+                    {
+                        std::lock_guard<std::mutex> lock(storage_mutex_);
+                        if (storage_ && !local_ids.empty()) {
+                            for (auto& t : storage_->get_tracks_by_ids(local_ids))
+                                existing_local.insert(t.id);
+                        }
+                    }
+                    size_t restored = 0;
+                    size_t requested = doc.value("current_index", size_t{0});
+                    for (size_t i = 0; i < entries.size(); ++i) {
+                        auto& e = entries[i];
+                        std::string kind = e.value("kind", std::string{});
+                        std::string entry_id;
+                        if (kind == "local") {
+                            std::string tid = e.value("track_id", std::string{});
+                            if (tid.empty() || !existing_local.count(tid)) continue;
+                            entry_id = tid;
+                        } else if (kind == "remote") {
+                            RemoteQueueMeta meta;
+                            meta.remote_track_id = e.value("remote_track_id", std::string{});
+                            meta.sha256 = e.value("sha256", std::string{});
+                            meta.preference = parse_source_preference(
+                                e.value("source_preference", std::string{"automatic"}));
+                            meta.local_track_id = e.value("local_track_id", std::string{});
+                            meta.title = e.value("title", std::string{});
+                            meta.artist = e.value("artist", std::string{});
+                            std::string effective_id = meta.remote_track_id;
+                            meta.availability = "unavailable";
+                            if (remote_service_ && remote_service_->catalogue()) {
+                                auto* catalogue = remote_service_->catalogue();
+                                if (!effective_id.empty() && catalogue->get_track(effective_id)) {
+                                    meta.availability = "available";
+                                } else if (!meta.sha256.empty()) {
+                                    auto matches = catalogue->find_tracks_by_sha256(meta.sha256);
+                                    if (matches.size() == 1) {
+                                        effective_id = matches[0].id;
+                                        meta.remote_track_id = effective_id;
+                                        meta.availability = "available";
+                                    }
+                                }
+                            }
+                            if (effective_id.empty()) continue;
+                            entry_id = "remote:" + effective_id;
+                            metas.push_back(meta);
+                        } else {
+                            continue;
+                        }
+                        ids.push_back(entry_id);
+                        if (i < requested) ++restored;
+                    }
+                    if (!ids.empty()) {
+                        for (auto& meta : metas) remote_meta_[meta.remote_track_id] = meta;
+                        // restored counts surviving entries that preceded the
+                        // saved current index; clamp to the last valid entry.
+                        if (restored >= ids.size()) restored = ids.size() - 1;
+                        queue_manager_->set_queue(ids, restored);
+                        emit_queue_changed();
+                        return;
+                    }
+                }
+            } catch (...) {
+                // Corrupt v2 falls back to the legacy v1 document.
+            }
+        }
+    }
+
     std::vector<std::string> valid_ids;
     size_t restored_index = 0;
 
@@ -688,6 +781,11 @@ void BackendController::shutdown() {
     // CTL-1: wake lyrics-fetch waits promptly instead of letting them sit
     // out the full 30 s timeout; CTL-3: drop tracked idle sources that
     // capture `this` before any further teardown.
+    load_request_generation_.fetch_add(1);
+    {
+        std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
+        current_remote_cancel_.request_cancel();
+    }
     notify_lyrics_waits();
     remove_tracked_idle_sources();
 
@@ -711,6 +809,8 @@ void BackendController::shutdown() {
         audio_engine_->set_state_callback(nullptr);
         audio_engine_->set_eos_callback(nullptr);
         audio_engine_->set_error_callback(nullptr);
+        audio_engine_->set_load_state_callback(nullptr);
+        audio_engine_->set_buffering_progress_callback(nullptr);
     }
     if (mpris_server_) {
         mpris_server_->set_playback_state_changed_callback(nullptr);
@@ -770,6 +870,11 @@ void BackendController::shutdown() {
     if (audio_engine_) {
         audio_engine_->stop();
     }
+    release_current_remote_pin();
+    if (remote_service_) {
+        remote_service_->shutdown();
+        remote_service_.reset();
+    }
     if (cava_visualizer_) {
         cava_visualizer_->stop();
     }
@@ -827,6 +932,318 @@ void BackendController::set_buffering(bool buffering) {
     for (auto& cb : buffering_changed_callbacks_) {
         if (cb) cb(buffering);
     }
+}
+
+
+void BackendController::load_remote_settings() {
+    RemoteLibrarySettings settings;
+    auto pref = [this](const char* key) {
+        return storage_ ? storage_->get_preference(key) : std::nullopt;
+    };
+    if (auto v = pref("remote.enabled")) settings.enabled = (*v == "1");
+    if (auto v = pref("remote.repository"); v && !v->empty()) settings.repository = *v;
+    if (auto v = pref("remote.backend"))
+        settings.backend = (*v == "dataset") ? RepositoryBackend::Dataset : RepositoryBackend::Bucket;
+    if (auto v = pref("remote.bucket.endpoint"); v && !v->empty()) settings.bucket.endpoint = *v;
+    if (auto v = pref("remote.bucket.name"); v && !v->empty()) settings.bucket.bucket = *v;
+    if (auto v = pref("remote.bucket.region")) settings.bucket.region = *v;
+    if (auto v = pref("remote.bucket.key_prefix")) settings.bucket.key_prefix = *v;
+    if (auto v = pref("remote.mode")) settings.mode = parse_source_preference(*v);
+    if (auto v = pref("remote.cache.limit_bytes")) {
+        try { settings.cache_limit_bytes = std::stoull(*v); } catch (...) {}
+    }
+    if (auto v = pref("remote.auth.file_fallback")) settings.file_fallback_consent = (*v == "1");
+    if (auto v = pref("remote.catalogue.revision_pin")) settings.catalogue_revision_pin = *v;
+    remote_mode_ = settings.mode;
+    if (auto v = pref("remote.audio_source.enabled")) audio_source_enabled_ = (*v == "1");
+
+    const char* data_dir = g_get_user_data_dir();
+    const char* config_dir = g_get_user_config_dir();
+    std::filesystem::path data_root = std::string(data_dir ? data_dir : g_get_home_dir()) +
+                                      "/lollypop-cpp/remote";
+    std::filesystem::path config_root = std::string(config_dir ? config_dir : g_get_home_dir()) +
+                                        "/lollypop-cpp";
+    remote_service_ = std::make_unique<RemoteLibraryService>(storage_.get(), data_root, config_root);
+    if (!remote_service_->initialize(settings)) {
+        std::cerr << "BackendController: remote subsystem failed to initialize; local playback unaffected" << std::endl;
+        remote_service_.reset();
+    }
+}
+
+BackendController::RemoteQueueMeta& BackendController::remote_meta_for(
+    const std::string& remote_track_id) {
+    auto& meta = remote_meta_[remote_track_id];
+    if (meta.remote_track_id.empty()) meta.remote_track_id = remote_track_id;
+    return meta;
+}
+
+void BackendController::remember_remote_meta(const RemoteTrackInfo& info,
+                                             SourcePreference preference) {
+    auto& meta = remote_meta_for(info.id);
+    meta.remote_track_id = info.id;
+    meta.sha256 = info.file_sha256;
+    meta.preference = preference;
+    meta.title = info.title;
+    meta.artist = info.artist;
+}
+
+void BackendController::release_current_remote_pin() {
+    if (current_pinned_sha256_.empty()) return;
+    if (remote_service_ && remote_service_->cache()) {
+        remote_service_->cache()->unpin(current_pinned_sha256_, "playback", "controller");
+    }
+    current_pinned_sha256_.clear();
+}
+
+void BackendController::on_audio_load_state(uint64_t request_id, LoadState state,
+                                            const std::string& error) {
+    if (request_id == 0 || request_id != active_engine_request_) return;
+    switch (state) {
+        case LoadState::Ready:
+            if (audio_engine_) {
+                audio_engine_->set_volume(volume_);
+                audio_engine_->play();
+            }
+            break;
+        case LoadState::Playing:
+            if (!stats_recorded_for_request_ && !current_track_.id.empty()) {
+                stats_recorded_for_request_ = true;
+                update_play_statistics();
+            }
+            consecutive_error_skips_ = 0;
+            if (visualizer_engine_ && audio_engine_) {
+                visualizer_engine_->set_sample_rate(audio_engine_->get_viz_sample_rate());
+            }
+            set_playing(true);
+            break;
+        case LoadState::Failed: {
+            set_buffering(false);
+            if (!current_remote_track_id_.empty()) {
+                auto& meta = remote_meta_for(current_remote_track_id_);
+                meta.availability = "unavailable";
+                Event event;
+                event.type = "remote_availability";
+                event.payload = RemoteAvailability{current_remote_track_id_, false};
+                EventBus::instance().publish_fifo(event);
+                EventBus::instance().publish_fifo(
+                    Event{"error", EventClass::Fifo, ErrorEvent{error}});
+                set_playing(false);
+            }
+            break;
+        }
+        case LoadState::Cancelled:
+            break;
+        default:
+            break;
+    }
+}
+
+bool BackendController::start_remote_queue_entry(const std::string& remote_track_id,
+                                                 uint64_t generation) {
+    stats_recorded_for_request_ = false;
+    if (!remote_service_) {
+        std::cerr << "BackendController: remote subsystem unavailable" << std::endl;
+        current_track_ = Track{};
+        return false;
+    }
+    auto* catalogue = remote_service_->catalogue();
+    auto* resolver = remote_service_->resolver();
+    auto& meta = remote_meta_for(remote_track_id);
+    meta.preference = remote_mode_;
+    meta.availability = "resolving";
+
+    std::string effective_id = remote_track_id;
+    std::optional<RemoteTrackInfo> info;
+    if (catalogue) {
+        info = catalogue->get_track(effective_id);
+        if (!info && !meta.sha256.empty()) {
+            auto matches = catalogue->find_tracks_by_sha256(meta.sha256);
+            if (matches.size() == 1) {
+                effective_id = matches[0].id;
+                info = matches[0];
+                meta.remote_track_id = effective_id;
+            }
+        }
+    }
+    if (info) remember_remote_meta(*info, remote_mode_);
+
+    ResolveRequest request;
+    request.remote_track_id = effective_id;
+    request.preference = remote_mode_;
+    request.request_generation = generation;
+    if (storage_) {
+        std::optional<StorageManager::TrackAssociation> assoc;
+        {
+            std::lock_guard<std::mutex> lock(storage_mutex_);
+            assoc = storage_->get_association_for_remote(effective_id);
+        }
+        if (assoc) {
+            request.local_track_id = assoc->local_track_id;
+            meta.local_track_id = assoc->local_track_id;
+            std::lock_guard<std::mutex> lock(storage_mutex_);
+            Track local = storage_->get_track(assoc->local_track_id);
+            if (!local.id.empty()) request.local_file_path = local.file_path;
+        }
+    }
+
+    auto resolved = resolver ? resolver->resolve_metadata(request)
+                             : Result<ResolveResult>::fail(RemoteErrorCode::Internal, "no resolver");
+    if (!resolved) {
+        meta.availability = "unavailable";
+        Event event;
+        event.type = "remote_availability";
+        event.payload = RemoteAvailability{remote_track_id, false};
+        EventBus::instance().publish_fifo(event);
+        if (info && remote_service_) {
+            if (auto dto = remote_service_->remote_track_to_track(*info)) current_track_ = *dto;
+        } else {
+            current_track_ = Track{};
+        }
+        // Preserve the remote identity even on failure so the UI shows it as
+        // a cloud track rather than a nameless local one.
+        if (current_track_.id.empty()) current_track_.id = "remote:" + effective_id;
+        current_remote_track_id_ = effective_id;
+        duration_ = current_track_.duration;
+        set_buffering(false);
+        return false;
+    }
+
+    ResolveResult result = resolved.value.value();
+    current_remote_track_id_ = effective_id;
+    current_media_source_ = result.source;
+    meta.remote_track_id = effective_id;
+    meta.sha256 = result.content_sha256;
+    meta.availability = "available";
+    meta.title = result.display_title;
+    meta.artist = result.display_artist;
+    if (info && remote_service_) {
+        if (auto dto = remote_service_->remote_track_to_track(*info)) current_track_ = *dto;
+    }
+    if (current_track_.title.empty()) current_track_.title = result.display_title;
+    if (current_track_.artist.empty()) current_track_.artist = result.display_artist;
+    if (current_track_.album.empty()) current_track_.album = result.display_album;
+    if (result.duration_seconds > 0)
+        current_track_.duration = static_cast<int>(result.duration_seconds);
+    // Prefetch cloud artwork so the Now Playing view shows the cover while
+    // the audio stream resolves lazily in the background.
+    if (info && remote_service_ && !info->artwork_sha256.empty()) {
+        CancellationToken cancel;
+        current_track_.artwork_path =
+            remote_service_->prefetch_artwork(*info, cancel);
+    }
+    if (result.origin == MediaOrigin::Local) current_track_.file_path = request.local_file_path;
+    if (result.origin == MediaOrigin::RemoteCache) current_track_.file_path = result.source.uri;
+    if (result.origin == MediaOrigin::Remote) current_track_.file_path.clear();
+    // Namespace the track id so UI origin checks ("remote:" prefix) and
+    // lookups recognize cloud tracks instead of treating them as local.
+    if (result.origin == MediaOrigin::Local) {
+        if (!request.local_track_id.empty()) current_track_.id = request.local_track_id;
+    } else {
+        current_track_.id = "remote:" + effective_id;
+    }
+    duration_ = current_track_.duration > 0 ? current_track_.duration : result.duration_seconds;
+
+    if (result.origin != MediaOrigin::Remote) {
+        if (result.origin == MediaOrigin::RemoteCache && remote_service_->cache() &&
+            !result.content_sha256.empty()) {
+            remote_service_->cache()->pin(result.content_sha256, "playback", "controller");
+            current_pinned_sha256_ = result.content_sha256;
+        }
+        LoadOptions options;
+        options.load_generation = generation;
+        options.expected_duration = duration_ > 0 ? std::optional<double>(duration_) : std::nullopt;
+        active_engine_request_ = audio_engine_->load_source(result.source, options);
+        set_buffering(active_engine_request_ != 0);
+        return active_engine_request_ != 0;
+    }
+
+    // Network resolution on a worker; completion re-enters via a tracked idle.
+    CancellationToken token;
+    {
+        std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
+        token = current_remote_cancel_;
+    }
+    set_buffering(true);
+    Event load_event;
+    load_event.type = "remote_load";
+    load_event.payload = RemoteLoadState{generation, static_cast<int>(LoadState::Resolving), {}};
+    EventBus::instance().publish_fifo(load_event);
+
+    struct ResolveContext {
+        BackendController* self = nullptr;
+        std::shared_ptr<std::atomic<bool>> alive;
+        uint64_t generation = 0;
+        std::atomic<guint> idle_id{0};
+        Result<ResolveResult> result;
+    };
+    auto ctx = std::make_shared<ResolveContext>();
+    ctx->self = this;
+    ctx->alive = workers_alive_;
+    ctx->generation = generation;
+    ctx->result = Result<ResolveResult>::fail(RemoteErrorCode::Internal, "pending");
+    spawn_background_worker([this, token, result, ctx](const WorkerAliveToken& alive) {
+        if (!alive->load()) return;
+        auto* resolver_ptr = remote_service_ ? remote_service_->resolver() : nullptr;
+        ctx->result = resolver_ptr ? resolver_ptr->resolve_stream_url(result, token)
+                                   : Result<ResolveResult>::fail(
+                                         RemoteErrorCode::RepositoryUnavailable,
+                                         "resolver unavailable");
+        auto* payload = new std::shared_ptr<ResolveContext>(ctx);
+        guint id = g_idle_add_full(G_PRIORITY_DEFAULT,
+            [](gpointer data) -> gboolean {
+                auto* holder = static_cast<std::shared_ptr<ResolveContext>*>(data);
+                auto& c = **holder;
+                BackendController* self = c.self;
+                if (self && c.alive && c.alive->load() && !self->shutdown_complete_) {
+                    self->apply_remote_resolved(c.generation, std::move(c.result));
+                }
+                return G_SOURCE_REMOVE;
+            }, payload,
+            [](gpointer data) {
+                auto* holder = static_cast<std::shared_ptr<ResolveContext>*>(data);
+                if (holder && (*holder)->self) (*holder)->self->untrack_idle_source((*holder)->idle_id.load());
+                delete holder;
+            });
+        ctx->idle_id.store(id);
+        track_idle_source(id);
+    });
+    return false;
+}
+
+void BackendController::apply_remote_resolved(uint64_t generation,
+                                              Result<ResolveResult> result) {
+    if (shutdown_complete_ || generation != load_request_generation_.load()) return;
+    if (!result) {
+        set_buffering(false);
+        auto& meta = remote_meta_for(current_remote_track_id_);
+        meta.availability = "unavailable";
+        Event avail;
+        avail.type = "remote_availability";
+        avail.payload = RemoteAvailability{current_remote_track_id_, false};
+        EventBus::instance().publish_fifo(avail);
+        EventBus::instance().publish_fifo(
+            Event{"error", EventClass::Fifo, ErrorEvent{result.error.message}});
+        set_playing(false);
+        emit_track_changed(current_track_);
+        return;
+    }
+    ResolveResult resolved = result.value.value();
+    current_media_source_ = resolved.source;
+    current_remote_track_id_ = resolved.remote_track_id;
+    auto& meta = remote_meta_for(resolved.remote_track_id);
+    meta.availability = "available";
+    LoadOptions options;
+    options.load_generation = generation;
+    options.expected_duration =
+        duration_ > 0 ? std::optional<double>(duration_) : std::nullopt;
+    active_engine_request_ = audio_engine_->load_source(resolved.source, options);
+    if (active_engine_request_ == 0) {
+        set_buffering(false);
+        meta.availability = "unavailable";
+        set_playing(false);
+        return;
+    }
+    set_buffering(true);
 }
 
 void BackendController::setup_audio_callbacks() {
@@ -918,6 +1335,17 @@ void BackendController::setup_audio_callbacks() {
         }
     });
 
+    audio_engine_->set_load_state_callback(
+        [this](uint64_t request_id, LoadState state, const std::string& error) {
+            on_audio_load_state(request_id, state, error);
+        });
+    audio_engine_->set_buffering_progress_callback([this](int percent) {
+        if (percent < 100) set_buffering(true);
+        for (auto& cb : buffering_progress_callbacks_) {
+            if (cb) cb(percent);
+        }
+    });
+
     // Audio engine errors.
     audio_engine_->set_error_callback([this](const std::string& error) {
         std::cerr << "BackendController: Audio engine error: " << error << std::endl;
@@ -986,6 +1414,9 @@ void BackendController::schedule_audio_error_recovery() {
 void BackendController::execute_audio_error_recovery() {
     audio_error_recovery_scheduled_.store(false);
     if (shutdown_complete_ || !audio_engine_) return;
+    // Remote failures are handled by the resolver path (re-resolve once,
+    // otherwise mark unavailable); the local pipeline rebuild cannot help.
+    if (!current_remote_track_id_.empty()) return;
 
     const int attempt = audio_error_retry_count_.fetch_add(1) + 1;
     std::cerr << "BackendController: Audio recovery attempt " << attempt
@@ -1350,6 +1781,16 @@ void BackendController::notify_lyrics_waits() {
     for (auto& notify : notifiers) notify();
 }
 
+// B138: interruptible rate-limit sleep for background workers.  The plain
+// sleep_for() calls it replaces were API throttles (iTunes/lyrics fetches),
+// not busy-polls - but worker shutdown had to wait out the full delay.
+template <typename Alive>
+void sleep_alive(const Alive& alive, int ms) {
+    for (int waited = 0; waited < ms && alive->load(); waited += 10) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
 void BackendController::spawn_background_worker(
     std::function<void(const WorkerAliveToken&)> work) {
     const auto alive = workers_alive_;
@@ -1496,11 +1937,25 @@ std::vector<Track> BackendController::get_liked_tracks() {
 }
 
 std::vector<Track> BackendController::search_tracks(const std::string& query) {
-    if (!storage_) return {};
-    return storage_->search_tracks(query);
+    std::vector<Track> results;
+    if (storage_) results = storage_->search_tracks(query);
+    // [NEW] Merge remote catalogue hits (encoded "remote:<id>" ids play
+    // through the existing queue/start path unchanged).
+    if (remote_service_ && remote_service_->enabled()) {
+        for (auto& track : remote_service_->search_tracks(query))
+            results.push_back(std::move(track));
+    }
+    return results;
 }
 
 Track BackendController::get_track(const std::string& track_id) {
+    if (track_id.rfind("remote:", 0) == 0 && remote_service_ && remote_service_->catalogue()) {
+        std::string remote_id = track_id.substr(7);
+        if (auto info = remote_service_->catalogue()->get_track(remote_id)) {
+            if (auto dto = remote_service_->remote_track_to_track(*info)) return *dto;
+        }
+        return {};
+    }
     if (!storage_) return {};
     return storage_->get_track(track_id);
 }
@@ -2230,7 +2685,7 @@ void BackendController::refresh_album_artwork_from_itunes(bool force) {
             for (const auto& album : albums) {
                 if (!alive->load()) return;
                 auto result = iTunesProvider::search_album(album.artist, album.title);
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                sleep_alive(alive, 100);   // B138
                 if (!alive->load()) return;
                 if (!result || result->artwork_url.empty()) continue;
 
@@ -2345,7 +2800,7 @@ void BackendController::fetch_missing_lyrics(
                 if (progress_callback && alive->load()) {
                     progress_callback(fetched, total);
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                sleep_alive(alive, 200);   // B138
             }
         });
 }
@@ -2405,7 +2860,7 @@ void BackendController::fetch_all_lyrics(
                 if (progress_callback && alive->load()) {
                     progress_callback(fetched, total);
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                sleep_alive(alive, 200);   // B138
             }
         });
 }
@@ -2469,18 +2924,84 @@ void BackendController::play_tracks(const std::vector<std::string>& track_ids, s
     start_queue_index(queue_manager_->current_index());
 }
 
+
+void BackendController::play_remote_track(const std::string& remote_track_id) {
+    if (remote_track_id.empty()) return;
+    if (remote_service_ && remote_service_->catalogue()) {
+        if (auto info = remote_service_->catalogue()->get_track(remote_track_id))
+            remember_remote_meta(*info, remote_mode_);
+    }
+    play_tracks({"remote:" + remote_track_id}, 0);
+}
+
+bool BackendController::enqueue_remote_track(const std::string& remote_track_id, bool next) {
+    if (remote_track_id.empty()) return false;
+    if (remote_service_ && remote_service_->catalogue()) {
+        if (auto info = remote_service_->catalogue()->get_track(remote_track_id))
+            remember_remote_meta(*info, remote_mode_);
+    }
+    remote_meta_for(remote_track_id);
+    if (!queue_manager_->enqueue("remote:" + remote_track_id, next)) return false;
+    user_started_playback_ = true;
+    persist_queue();
+    emit_queue_changed();
+    return true;
+}
+
+void BackendController::set_remote_source_preference(SourcePreference preference) {
+    remote_mode_ = preference;
+    if (storage_) {
+        std::lock_guard<std::mutex> lock(storage_mutex_);
+        storage_->set_preference("remote.mode", source_preference_name(preference));
+    }
+}
+
+void BackendController::refresh_remote_catalogue() {
+    if (!remote_service_ || !remote_service_->enabled()) return;
+    CancellationToken token;
+    {
+        std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
+        token = current_remote_cancel_;
+    }
+    auto* service = remote_service_.get();
+    spawn_background_worker([this, service, token](const WorkerAliveToken& alive) {
+        if (!alive->load()) return;
+        auto result = service->refresh_catalogue(token);
+        Event event;
+        event.type = "remote_catalogue";
+        if (result) {
+            event.payload = RemoteCatalogueState{result.value.value()->revision(), true, {}};
+        } else {
+            std::cerr << "BackendController: remote catalogue refresh failed: "
+                      << result.error.message << std::endl;
+            event.payload = RemoteCatalogueState{{}, false, result.error.message};
+        }
+        EventBus::instance().publish_fifo(event);
+    });
+}
+
 bool BackendController::start_queue_index(size_t index) {
     if (!queue_manager_->validate_index(index)) return false;
 
     // Sync the queue manager cursor to the requested index.
     queue_manager_->set_current_index(index);
 
+    const std::string entry_id = queue_manager_->queue()[index];
+    const uint64_t generation = load_request_generation_.fetch_add(1) + 1;
     {
-        std::lock_guard<std::mutex> lock(storage_mutex_);
-        current_track_ = storage_->get_track(queue_manager_->queue()[index]);
+        std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
+        current_remote_cancel_.request_cancel();
+        current_remote_cancel_ = CancellationToken();
     }
-    duration_ = current_track_.duration;
-    position_ = 0.0;
+    if (active_engine_request_ != 0 && audio_engine_) {
+        audio_engine_->cancel_load(active_engine_request_);
+        active_engine_request_ = 0;
+    }
+    release_current_remote_pin();
+    current_remote_track_id_.clear();
+    current_media_source_ = MediaSource{};
+    stats_recorded_for_request_ = false;
+
     audio_error_retry_count_.store(0);
     was_playing_before_audio_error_ = false;
     if (audio_error_retry_timer_id_ != 0) {
@@ -2489,36 +3010,57 @@ bool BackendController::start_queue_index(size_t index) {
     }
     audio_error_recovery_scheduled_.store(false);
 
-    if (current_track_.id.empty()) {
-        std::cerr << "BackendController: Track not found in queue" << std::endl;
-    } else if (current_track_.file_path.empty()) {
-        std::cerr << "BackendController: Track has no file path: "
-                  << current_track_.title << std::endl;
+    if (entry_id.rfind("remote:", 0) == 0) {
+        start_remote_queue_entry(entry_id.substr(7), generation);
+        position_ = 0.0;
     } else {
-        std::cerr << "BackendController: Loading track: " << current_track_.file_path << std::endl;
-        if (audio_engine_->load_track(current_track_.file_path)) {
-            std::cerr << "BackendController: Track loaded, playing..." << std::endl;
-            audio_engine_->set_volume(volume_);
-            audio_engine_->play();
-            set_playing(true);
-            consecutive_error_skips_ = 0;
-            update_play_statistics();
+        {
+            std::lock_guard<std::mutex> lock(storage_mutex_);
+            current_track_ = storage_->get_track(entry_id);
+        }
+        duration_ = current_track_.duration;
+        position_ = 0.0;
 
-            // Update visualizer engine with the actual pipeline sample rate
-            if (visualizer_engine_) {
-                double viz_rate = audio_engine_->get_viz_sample_rate();
-                visualizer_engine_->set_sample_rate(viz_rate);
-                std::cerr << "BackendController: Visualizer sample rate set to " << viz_rate << " Hz" << std::endl;
-            }
+        if (current_track_.id.empty()) {
+            std::cerr << "BackendController: Track not found in queue" << std::endl;
+        } else if (current_track_.file_path.empty()) {
+            std::cerr << "BackendController: Track has no file path: "
+                      << current_track_.title << std::endl;
+        } else if (audio_source_enabled_) {
+            MediaSource source{MediaTransport::LocalFile, current_track_.file_path, "local"};
+            LoadOptions options;
+            options.load_generation = generation;
+            options.expected_duration = duration_ > 0 ? std::optional<double>(duration_)
+                                                      : std::nullopt;
+            active_engine_request_ = audio_engine_->load_source(source, options);
+            set_buffering(active_engine_request_ != 0);
+            if (active_engine_request_ == 0)
+                std::cerr << "BackendController: async load rejected: "
+                          << current_track_.file_path << std::endl;
         } else {
-            std::cerr << "BackendController: Failed to load track: "
-                      << current_track_.file_path << std::endl;
+            std::cerr << "BackendController: Loading track: " << current_track_.file_path << std::endl;
+            if (audio_engine_->load_track(current_track_.file_path)) {
+                std::cerr << "BackendController: Track loaded, playing..." << std::endl;
+                audio_engine_->set_volume(volume_);
+                audio_engine_->play();
+                set_playing(true);
+                consecutive_error_skips_ = 0;
+                update_play_statistics();
+
+                if (visualizer_engine_) {
+                    double viz_rate = audio_engine_->get_viz_sample_rate();
+                    visualizer_engine_->set_sample_rate(viz_rate);
+                    std::cerr << "BackendController: Visualizer sample rate set to " << viz_rate << " Hz" << std::endl;
+                }
+            } else {
+                std::cerr << "BackendController: Failed to load track: "
+                          << current_track_.file_path << std::endl;
+            }
         }
     }
 
     emit_track_changed(current_track_);
     emit_position_changed(0.0, duration_);
-    // playing_ already emitted via set_playing above.
     emit_queue_changed();
 
     if (mpris_server_) {
@@ -2802,6 +3344,30 @@ bool BackendController::kde_ring_device(const std::string& device_id) {
     return kdeconnect_manager_->ring_device(device_id);
 }
 
+bool BackendController::kde_send_media_action(const std::string& device_id,
+                                              const std::string& action) {
+    if (!kdeconnect_manager_) return false;
+    return kdeconnect_manager_->send_media_action(device_id, action);
+}
+
+bool BackendController::kde_seek_media(const std::string& device_id,
+                                       int position_ms) {
+    if (!kdeconnect_manager_) return false;
+    return kdeconnect_manager_->seek_media(device_id, position_ms);
+}
+
+bool BackendController::kde_set_media_volume(const std::string& device_id,
+                                             int percent) {
+    if (!kdeconnect_manager_) return false;
+    return kdeconnect_manager_->set_media_volume(device_id, percent);
+}
+
+bool BackendController::kde_set_media_player(const std::string& device_id,
+                                             const std::string& player) {
+    if (!kdeconnect_manager_) return false;
+    return kdeconnect_manager_->set_media_player(device_id, player);
+}
+
 std::vector<AudioOutputDevice> BackendController::get_output_devices() const {
     if (!audio_engine_) return {};
     return audio_engine_->list_output_devices();
@@ -2839,22 +3405,71 @@ bool BackendController::set_output_device(const std::string& sink_name) {
     return true;
 }
 
+void BackendController::persist_queue_v2() {
+    if (!storage_) return;
+    json doc;
+    doc["version"] = 2;
+    json entries = json::array();
+    size_t current = queue_manager_->current_index();
+    for (size_t i = 0; i < queue_manager_->queue().size(); ++i) {
+        const std::string& id = queue_manager_->queue()[i];
+        json entry;
+        if (id.rfind("remote:", 0) == 0) {
+            std::string remote_id = id.substr(7);
+            const RemoteQueueMeta& meta = remote_meta_for(remote_id);
+            entry["kind"] = "remote";
+            entry["remote_track_id"] = meta.remote_track_id.empty() ? remote_id : meta.remote_track_id;
+            entry["sha256"] = meta.sha256;
+            entry["source_preference"] = source_preference_name(meta.preference);
+            entry["availability"] = meta.availability;
+            entry["local_track_id"] = meta.local_track_id;
+            entry["title"] = meta.title;
+            entry["artist"] = meta.artist;
+        } else {
+            entry["kind"] = "local";
+            entry["track_id"] = id;
+        }
+        entries.push_back(entry);
+        (void)current;
+    }
+    doc["entries"] = entries;
+    doc["current_index"] = queue_manager_->current_index();
+    std::lock_guard<std::mutex> lock(storage_mutex_);
+    storage_->set_preference("player.queue.v2", doc.dump());
+}
+
 void BackendController::persist_queue() {
     if (!storage_) return;
+    // v1 projection: local entries only, preserving the legacy format.
     std::string encoded;
-    for (const auto& id : queue_manager_->queue()) {
+    size_t v1_index = 0;
+    size_t local_seen = 0;
+    for (size_t i = 0; i < queue_manager_->queue().size(); ++i) {
+        const std::string& id = queue_manager_->queue()[i];
+        bool is_remote = id.rfind("remote:", 0) == 0;
+        if (i == queue_manager_->current_index() && !is_remote) v1_index = local_seen;
+        if (is_remote) continue;
         if (id.find_first_of("\n\r") != std::string::npos) continue;
         if (!encoded.empty()) encoded += '\n';
         encoded += id;
+        ++local_seen;
     }
-    std::lock_guard<std::mutex> lock(storage_mutex_);
-    storage_->set_preference("player.queue", encoded);
-    storage_->set_preference("player.queue_index",
-                             std::to_string(queue_manager_->current_index()));
+    if (local_seen > 0 && v1_index >= local_seen) v1_index = local_seen - 1;
+    // Only overwrite the legacy v1 queue when there are local entries to
+    // preserve: an all-remote queue must not clobber a previously-valid v1
+    // queue (restore would then lose every local track).
+    if (local_seen > 0) {
+        std::lock_guard<std::mutex> lock(storage_mutex_);
+        storage_->set_preference("player.queue", encoded);
+        storage_->set_preference("player.queue_index", std::to_string(v1_index));
+    }
+    persist_queue_v2();
 }
 
 bool BackendController::enqueue_track(const std::string& track_id, bool next) {
     if (track_id.empty()) return false;
+    if (track_id.rfind("remote:", 0) == 0)
+        return enqueue_remote_track(track_id.substr(7), next);
     Track track;
     {
         std::lock_guard<std::mutex> lock(storage_mutex_);

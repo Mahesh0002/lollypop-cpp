@@ -31,6 +31,7 @@ public:
     GtkWidget* get_widget() const { return overlay_; }
 
     void set_active_page(const std::string& page_id);
+    const std::string& active_page() const { return active_page_id_; }
     // Walk the navigation history. Returns false when there is nowhere to go.
     bool go_back();
     void register_page(std::unique_ptr<LibraryPage> page);

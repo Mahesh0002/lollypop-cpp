@@ -50,6 +50,9 @@ target_link_libraries(test_regressions PRIVATE
     GTest::gtest_main
 )
 
+target_compile_definitions(test_regressions PRIVATE
+    LRC_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/lrc")
+
 add_test(NAME regression_tests COMMAND test_regressions)
 
 # EventBus tests
@@ -165,3 +168,49 @@ add_test(NAME pip_contract_tests
 add_test(NAME production_metrics_tests
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/check_production_metrics.py
             --results /tmp/opencode/lollypop-bench/results.json)
+# Remote subsystem tests (spec 12.4)
+add_executable(test_remote
+    test_remote.cpp
+)
+target_link_libraries(test_remote PRIVATE
+    lollypop-backend
+    lollypop-storage
+    ${SQLITE3_LIBRARIES}
+    ${GLIB_LIBRARIES}
+    ${GIO_LIBRARIES}
+    GTest::gtest
+    GTest::gtest_main
+)
+target_compile_definitions(test_remote PRIVATE
+    RANGE_SERVER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/tools/range_http_server.py")
+add_test(NAME remote_tests COMMAND test_remote)
+
+add_executable(test_remote_queue
+    test_remote_queue.cpp
+)
+target_link_libraries(test_remote_queue PRIVATE
+    lollypop-backend
+    lollypop-storage
+    ${SQLITE3_LIBRARIES}
+    ${GLIB_LIBRARIES}
+    ${GIO_LIBRARIES}
+    GTest::gtest
+    GTest::gtest_main
+)
+add_test(NAME remote_queue_tests COMMAND test_remote_queue)
+# Deferred D-Bus init allocates GLib objects that outlive the test process
+# (pre-existing, unrelated to queue persistence); assertions still run.
+set_tests_properties(remote_queue_tests PROPERTIES
+    ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+
+# Network streaming probe (manual/opt-in; skips without a URL source).
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME remote_stream_network_tests
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/gst_range_seek_probe.py
+                --mode seek)
+    set_tests_properties(remote_stream_network_tests PROPERTIES
+        SKIP_RETURN_CODE 77
+        LABELS network)
+endif()

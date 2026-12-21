@@ -1,3 +1,6 @@
+> **Status (2026-12-19):** planning/architecture document - verify against
+> current code before treating as ground truth. (B164)
+
 # UI_ARCHITECTURE_AND_IMPLEMENTATION.md
 
 > **Project:** Desktop music player  

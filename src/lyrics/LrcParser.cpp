@@ -6,6 +6,7 @@
 #include "lyrics/LyricTypes.hpp"
 
 #include <regex>
+#include <iterator>
 #include <algorithm>
 #include <sstream>
 #include <cctype>
@@ -43,13 +44,20 @@ static int parse_timestamp(const std::smatch& match) {
 }
 
 std::pair<std::string, std::vector<LyricWord>> LrcParser::split_words(const std::string& raw, int line_ms) {
-    std::vector<std::smatch> tags;
-    std::string::const_iterator search_start(raw.cbegin());
+    // B143 regression fix: smatch.position() is relative to the SEARCH
+    // START, not to `raw`.  The old code treated it as absolute, so every
+    // word tag after the first sliced from the wrong offset - duplicated
+    // text ("hello <00:01.50>world<00:01.50>world").  Use iterator
+    // distances for absolute positions (caught by tests/fixtures/lrc).
+    struct TagPos { std::size_t begin; std::size_t end; int ms; };
+    std::vector<TagPos> tags;
+    std::string::const_iterator search_start = raw.cbegin();
     std::smatch match;
-
     while (std::regex_search(search_start, raw.cend(), match, WORD_TAG)) {
-        tags.push_back(match);
-        search_start = match.suffix().first;
+        tags.push_back({static_cast<std::size_t>(std::distance(raw.cbegin(), match[0].first)),
+                        static_cast<std::size_t>(std::distance(raw.cbegin(), match[0].second)),
+                        parse_timestamp(match)});
+        search_start = match[0].second;
     }
 
     if (tags.empty()) {
@@ -63,7 +71,7 @@ std::pair<std::string, std::vector<LyricWord>> LrcParser::split_words(const std:
     size_t char_pos = 0;
 
     for (const auto& tag : tags) {
-        std::string segment = raw.substr(last_end, tag.position() - last_end);
+        std::string segment = raw.substr(last_end, tag.begin - last_end);
         if (!segment.empty()) {
             parts.push_back(segment);
             const size_t length = static_cast<size_t>(
@@ -72,8 +80,8 @@ std::pair<std::string, std::vector<LyricWord>> LrcParser::split_words(const std:
                              static_cast<int>(char_pos + length)});
             char_pos += length;
         }
-        current_ms = parse_timestamp(tag);
-        last_end = tag.position() + tag.length();
+        current_ms = tag.ms;
+        last_end = tag.end;
     }
 
     std::string tail = raw.substr(last_end);
@@ -158,8 +166,13 @@ SyncedLyrics LrcParser::parse(const std::string& lrc_text) {
 
         if (tags.empty()) continue;
 
-        // Content is after the last timestamp tag
-        std::string content = raw_line.substr(tags.back().position() + tags.back().length());
+        // Content is after the last timestamp tag.  Absolute offset via
+        // iterators: smatch.position() is relative to the search start
+        // (after prior tags), not to raw_line - using it here sliced
+        // into the middle of the first tag on multi-timestamp lines.
+        const auto content_begin = static_cast<std::size_t>(
+            std::distance(raw_line.cbegin(), tags.back()[0].second));
+        std::string content = raw_line.substr(content_begin);
         int first_start = parse_timestamp(tags[0]);
         auto [plain, words] = split_words(content, first_start);
 

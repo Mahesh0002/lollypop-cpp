@@ -49,6 +49,7 @@
     --text-tertiary: var(--n-400);
     --text-quaternary: var(--n-500);
     --text-disabled: var(--n-550);
+    --text-inverse: var(--accent-on);
 
     --border-subtle: var(--n-700);
     --border-strong: var(--n-600);
@@ -148,7 +149,7 @@
     --shadow-subtle: rgba(0, 0, 0, 0.20);
 
     /* Typography scale (single source for all CSS layers) */
-    --font-family: "Inter", "Noto Sans", "Liberation Sans", sans-serif;
+    --font-family: "Open Runde", "Inter", "Noto Sans", "Liberation Sans", sans-serif;
     --font-scale: 1;
     --font-display: calc(34px * var(--font-scale));
     --font-display-small: calc(30px * var(--font-scale));
@@ -1211,6 +1212,7 @@ listboxrow:selected {
 .now-playing-artwork {
     margin-bottom: 2px;
     min-width: 0;
+    min-height: 200px;
 }
 
 .now-playing-artwork-image {
@@ -2114,6 +2116,79 @@ scrollbar button {
     font-weight: var(--font-weight-medium);
 }
 
+.search-header-entry {
+    min-width: 220px;
+    font-size: var(--font-body);
+    padding: 6px 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    background: var(--surface-elevated);
+    color: var(--text-primary);
+    caret-color: var(--accent-color);
+}
+
+.search-header-entry:focus {
+    border-color: var(--accent-color);
+    box-shadow: none;
+    outline: none;
+}
+
+/* Upload button in search header */
+.search-header-upload {
+    min-width: 36px;
+    min-height: 36px;
+    border-radius: 6px;
+    background: var(--surface-hover);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+}
+
+.search-header-upload:hover {
+    background: var(--accent-color);
+    color: var(--text-inverse);
+}
+
+/* Upload dialog status */
+.upload-status {
+    font-size: var(--font-footnote);
+    color: var(--text-tertiary);
+    font-family: monospace;
+    min-height: 60px;
+    line-height: 1.3;
+}
+
+.upload-url-entry {
+    font-size: var(--font-body);
+}
+
+/* Now Playing origin badge: Local vs Cloud. Shown above the track title.
+   Centering is done via halign in C++ code (gtk_widget_set_halign). */
+.now-playing-origin {
+    font-size: var(--font-caption2);
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+    padding: 1px 8px;
+    border-radius: 8px;
+    margin-bottom: 6px;
+}
+
+.now-playing-origin-local {
+    color: var(--text-tertiary);
+    background: var(--overlay-8);
+    border: 1px solid var(--border-subtle);
+}
+
+.now-playing-origin-cloud {
+    color: var(--accent-color);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+}
+
+.search-header-entry entry {
+    color: var(--text-primary);
+}
+
 /* Songs table: quiet column labels, compact filter, tabular numbers. The
    column bar has no fixed height; it is sized by the sort buttons below. */
 .songs-header {
@@ -2173,9 +2248,16 @@ scrollbar button {
     min-width: 28px;
     min-height: 28px;
     padding: 0;
-    margin-left: 2px;
     border-radius: var(--radius-control);
     color: var(--text-tertiary);
+}
+
+.songs-filter-clear:dir(ltr) {
+    margin-left: 2px;
+}
+
+.songs-filter-clear:dir(rtl) {
+    margin-right: 2px;
 }
 
 .songs-filter-clear:hover {
@@ -2388,6 +2470,20 @@ searchentry:focus,
     box-shadow: none;
 }
 
+/* Cloud source badge overlaid on track-row artwork for remote (cloud) tracks. */
+.track-row-source-badge {
+    color: var(--accent-color);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: var(--font-caption2);
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: 0;
+    min-width: 18px;
+    min-height: 14px;
+}
+
 .track-row-number {
     color: var(--text-tertiary);
     font-size: var(--font-subhead);
@@ -2565,6 +2661,106 @@ searchentry:focus,
 .settings-row-desc {
     color: var(--text-secondary);
     font-size: var(--font-subhead);
+}
+
+/* Mobile remote player: detail-page surface (AlbumDetailPage) with
+ * Now Playing transport/wave treatment, not settings rows. */
+.remote-player-page,
+.remote-player-content {
+    background-color: var(--surface-app);
+    background-image: none;
+    min-width: 0;
+}
+
+.remote-hero-artwork {
+    border-radius: 12px;
+    box-shadow: 0 10px 28px var(--shadow-38);
+}
+
+.remote-hero-artwork-image {
+    border-radius: 12px;
+}
+
+.remote-player-artist {
+    color: var(--text-secondary);
+}
+
+.remote-player-time {
+    color: var(--text-tertiary);
+    font-size: var(--font-footnote);
+    font-variant-numeric: tabular-nums;
+    min-width: 52px;
+}
+
+.remote-player-list {
+    background-color: transparent;
+    border: none;
+}
+
+.remote-player-list > row {
+    border: none;
+}
+
+.remote-player-row {
+    min-height: 53px;
+    border-radius: var(--radius-md);
+    background-color: transparent;
+    color: var(--text-primary);
+}
+
+.remote-player-row:hover {
+    background-color: var(--bg-hover);
+}
+
+.remote-player-row.active {
+    background-color: var(--accent-soft);
+}
+
+.remote-player-row-tile {
+    min-width: 40px;
+    min-height: 40px;
+    border-radius: 8px;
+    background-color: var(--glass-thin-bg);
+    border: 1px solid var(--glass-thin-border);
+}
+
+.remote-player-row-title {
+    color: var(--text-primary);
+    font-size: var(--font-headline);
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.2px;
+}
+
+.remote-player-row-sub {
+    color: var(--text-tertiary);
+    font-size: var(--font-footnote);
+}
+
+.remote-player-row-status {
+    color: var(--text-tertiary);
+    font-size: var(--font-footnote);
+    font-weight: var(--font-weight-medium);
+}
+
+.remote-player-row-status.playing {
+    color: var(--accent-color);
+}
+
+.remote-player-row-icon {
+    color: var(--text-tertiary);
+}
+
+.mobile-volume-scale {
+    min-width: 180px;
+}
+
+.mobile-device-label {
+    color: var(--text-secondary);
+}
+
+.mobile-tab-note {
+    color: var(--text-tertiary);
+    font-size: var(--font-footnote);
 }
 
 .settings-action-button,

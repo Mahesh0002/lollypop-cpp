@@ -1,3 +1,6 @@
+> **Status (2026-12-19):** planning/architecture document - verify against
+> current code before treating as ground truth. (B164)
+
 # Lollypop C++ — Mobile Port Plan
 
 > **Goal**: Adapt the existing GTK4/libadwaita desktop music player to run on mobile Linux (PostmarketOS, Mobian, Ubuntu Touch, etc.) with a responsive, touch-first UI that shares the same C++ backend.

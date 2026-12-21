@@ -6,12 +6,15 @@
 #include "ui/pages/SearchResultsPage.hpp"
 #include "main_window.hpp"
 #include "services/IPlayerService.hpp"
+#include "util/accessibility.hpp"
 #include "util/safe_gtk.hpp"
 
 #include <gtk/gtk.h>
 #include <algorithm>
+#include <cctype>
 #include <iostream>
 #include <mutex>
+#include <sstream>
 #include <thread>
 
 namespace lollypop {
@@ -31,6 +34,33 @@ struct SearchResultPayload {
 
 void free_search_result(gpointer data) {
     delete static_cast<SearchResultPayload*>(data);
+}
+
+enum class UploadJobKind { Download };
+
+struct UploadJobPayload {
+    std::shared_ptr<bool> alive;
+    SearchResultsPage* page;
+    uint64_t job_generation;
+    UploadJobKind kind;
+    std::string out;
+    std::string err;
+    int exit_code = 0;
+};
+
+void free_upload_job(gpointer data) {
+    delete static_cast<UploadJobPayload*>(data);
+}
+
+struct UploadLogPayload {
+    std::shared_ptr<bool> alive;
+    SearchResultsPage* page;
+    uint64_t job_generation;
+    std::string line;
+};
+
+void free_upload_log(gpointer data) {
+    delete static_cast<UploadLogPayload*>(data);
 }
 
 } // namespace
@@ -61,6 +91,7 @@ void SearchResultsPage::setup_ui() {
     header_box_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12));
     g_object_ref_sink(header_box_.get());
     gtk_widget_add_css_class(header_box_.get(), "search-header");
+    gtk_widget_set_hexpand(header_box_.get(), TRUE);
     gtk_widget_set_margin_start(header_box_.get(), 24);
     gtk_widget_set_margin_end(header_box_.get(), 24);
     gtk_widget_set_margin_top(header_box_.get(), 8);
@@ -72,6 +103,56 @@ void SearchResultsPage::setup_ui() {
     gtk_label_set_xalign(GTK_LABEL(search_label), 0.0);
     gtk_widget_set_visible(search_label, TRUE);
     gtk_box_append(GTK_BOX(header_box_.get()), search_label);
+
+    // Search input: the user types here to search local + remote (cloud)
+    // library tracks through BackendController::search_tracks().
+    search_entry_.reset(gtk_search_entry_new());
+    g_object_ref_sink(search_entry_.get());
+    gtk_widget_add_css_class(search_entry_.get(), "search-header-entry");
+    gtk_search_entry_set_placeholder_text(
+        GTK_SEARCH_ENTRY(search_entry_.get()), "Search artists, albums, tracks...");
+    gtk_widget_set_hexpand(search_entry_.get(), TRUE);
+    gtk_widget_set_valign(search_entry_.get(), GTK_ALIGN_CENTER);
+    gtk_widget_set_visible(search_entry_.get(), TRUE);
+    g_signal_connect(search_entry_.get(), "activate",
+                     G_CALLBACK(+[](GtkSearchEntry* entry, gpointer user_data) {
+                         auto* self = static_cast<SearchResultsPage*>(user_data);
+                         self->on_search_activated();
+                     }),
+                     this);
+    g_signal_connect(search_entry_.get(), "search-changed",
+                     G_CALLBACK(+[](GtkSearchEntry* entry, gpointer user_data) {
+                         auto* self = static_cast<SearchResultsPage*>(user_data);
+                         const char* text = gtk_editable_get_text(
+                             GTK_EDITABLE(entry));
+                         if (!text || *text == '\0') {
+                             self->on_search_activated();
+                         }
+                     }),
+                     this);
+    gtk_box_append(GTK_BOX(header_box_.get()), search_entry_.get());
+
+    // Upload to Cloud button: downloads tracks/playlists locally via the
+    // `music` script, then publishes them to the Hugging Face bucket.
+    upload_button_.reset(gtk_button_new());
+    g_object_ref_sink(upload_button_.get());
+    gtk_button_set_has_frame(GTK_BUTTON(upload_button_.get()), FALSE);
+    gtk_widget_add_css_class(upload_button_.get(), "search-header-upload");
+    gtk_widget_set_tooltip_text(upload_button_.get(),
+                                "Download and publish tracks to the cloud library");
+    accessibility::set_label(upload_button_.get(),
+                             "Upload to Cloud Library");
+    GtkWidget* upload_icon = gtk_image_new_from_icon_name("cloud-upload-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(upload_icon), 18);
+    gtk_button_set_child(GTK_BUTTON(upload_button_.get()), upload_icon);
+    g_signal_connect(upload_button_.get(), "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer user_data) {
+                         auto* self = static_cast<SearchResultsPage*>(user_data);
+                         self->on_upload_clicked();
+                     }),
+                     this);
+    gtk_widget_set_visible(upload_button_.get(), TRUE);
+    gtk_box_append(GTK_BOX(header_box_.get()), upload_button_.get());
 
     query_label_.reset(gtk_label_new(""));
     g_object_ref_sink(query_label_.get());
@@ -159,6 +240,12 @@ void SearchResultsPage::search(const std::string& query, uint64_t generation) {
     result_track_ids_.clear();
     loaded_count_ = 0;
     total_count_ = 0;
+
+    // Keep the search entry in sync with the query being executed.
+    if (search_entry_) {
+        gtk_editable_set_text(GTK_EDITABLE(search_entry_.get()),
+                                  query.c_str());
+    }
 
     if (query_label_) {
         const std::string label = query.empty()
@@ -308,6 +395,378 @@ void SearchResultsPage::refresh() {
     if (!current_query_.empty()) {
         search(current_query_, ++current_generation_);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Upload to Cloud dialog
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::string extension_dir() {
+    if (const char* env = g_getenv("MUSIC_EXTENSION_DIR")) {
+        return env;
+    }
+    const char* home = g_get_home_dir();
+    return std::string(home) + "/Projects/lollypop-extension";
+}
+
+std::string venv_python() {
+    return extension_dir() + "/.venv/bin/python";
+}
+
+std::string upload_python() {
+    std::string python = venv_python();
+    return g_file_test(python.c_str(), G_FILE_TEST_EXISTS) ? python : "python3";
+}
+
+std::string push_media_check_script() {
+    return extension_dir() + "/scripts/push_media_check.py";
+}
+
+} // namespace
+
+void SearchResultsPage::on_upload_clicked() {
+    if (upload_dialog_) {
+        gtk_window_present(GTK_WINDOW(upload_dialog_));
+        return;
+    }
+
+    upload_dialog_ = gtk_dialog_new_with_buttons(
+        "Upload to Cloud Library",
+        nullptr,
+        static_cast<GtkDialogFlags>(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
+        "_Close", GTK_RESPONSE_CLOSE,
+        nullptr);
+    gtk_window_set_default_size(GTK_WINDOW(upload_dialog_), 600, 500);
+    g_signal_connect(upload_dialog_, "response",
+                     G_CALLBACK(+[](GtkDialog*, int response_id,
+                                    gpointer user_data) {
+                         auto* self = static_cast<SearchResultsPage*>(user_data);
+                         self->on_upload_response(response_id);
+                     }),
+                     this);
+
+    GtkWidget* content = gtk_dialog_get_content_area(GTK_DIALOG(upload_dialog_));
+    gtk_widget_set_hexpand(content, TRUE);
+    gtk_widget_set_valign(content, GTK_ALIGN_START);
+    gtk_box_set_spacing(GTK_BOX(content), 12);
+    gtk_widget_set_margin_start(content, 12);
+    gtk_widget_set_margin_end(content, 12);
+    gtk_widget_set_margin_top(content, 12);
+    gtk_widget_set_margin_bottom(content, 12);
+
+    // --- URL entry ---
+    GtkWidget* url_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_hexpand(url_box, TRUE);
+    gtk_widget_set_visible(url_box, TRUE);
+
+    GtkWidget* url_label = gtk_label_new("URL or search text");
+    gtk_widget_add_css_class(url_label, "caption");
+    gtk_label_set_xalign(GTK_LABEL(url_label), 0.0);
+    gtk_widget_set_visible(url_label, TRUE);
+    gtk_box_append(GTK_BOX(url_box), url_label);
+
+    upload_url_entry_ = gtk_entry_new();
+    gtk_widget_add_css_class(upload_url_entry_, "upload-url-entry");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(upload_url_entry_),
+        "https://music.apple.com/... or search text");
+    gtk_widget_set_hexpand(upload_url_entry_, TRUE);
+    gtk_widget_set_visible(upload_url_entry_, TRUE);
+    gtk_box_append(GTK_BOX(url_box), upload_url_entry_);
+
+    gtk_box_append(GTK_BOX(content), url_box);
+
+    // --- Album checkbox ---
+    upload_album_check_ = gtk_check_button_new_with_label("Album / playlist");
+    gtk_widget_set_visible(upload_album_check_, TRUE);
+    gtk_box_append(GTK_BOX(content), upload_album_check_);
+
+    // --- Upload button (combined download + publish to cloud) ---
+    upload_download_btn_ = gtk_button_new_with_label("Upload to Cloud");
+    gtk_widget_add_css_class(upload_download_btn_, "upload-download-btn");
+    gtk_widget_set_hexpand(upload_download_btn_, TRUE);
+    gtk_widget_set_visible(upload_download_btn_, TRUE);
+    g_signal_connect(upload_download_btn_, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer user_data) {
+                         auto* self = static_cast<SearchResultsPage*>(user_data);
+                         self->on_upload_download();
+                     }),
+                     this);
+    gtk_box_append(GTK_BOX(content), upload_download_btn_);
+
+    // --- Publish button (no-op now: upload publishes directly) ---
+    upload_publish_btn_ = gtk_button_new_with_label("Published to Cloud");
+    gtk_widget_add_css_class(upload_publish_btn_, "upload-publish-btn");
+    gtk_widget_set_hexpand(upload_publish_btn_, TRUE);
+    gtk_widget_set_sensitive(upload_publish_btn_, FALSE);
+    gtk_widget_set_visible(upload_publish_btn_, TRUE);
+    gtk_box_append(GTK_BOX(content), upload_publish_btn_);
+
+    // --- Status label ---
+    upload_status_label_ = gtk_label_new("Ready — nothing saved locally");
+    gtk_widget_add_css_class(upload_status_label_, "upload-status");
+    gtk_label_set_xalign(GTK_LABEL(upload_status_label_), 0.0);
+    gtk_label_set_wrap(GTK_LABEL(upload_status_label_), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(upload_status_label_), PANGO_WRAP_WORD_CHAR);
+    gtk_widget_set_hexpand(upload_status_label_, TRUE);
+    gtk_widget_set_visible(upload_status_label_, TRUE);
+    gtk_box_append(GTK_BOX(content), upload_status_label_);
+
+    gtk_widget_show(upload_dialog_);
+}
+
+void SearchResultsPage::on_upload_response(int response_id) {
+    if (response_id == GTK_RESPONSE_CLOSE || response_id == GTK_RESPONSE_DELETE_EVENT) {
+        gtk_window_close(GTK_WINDOW(upload_dialog_));
+        upload_dialog_ = nullptr;
+        upload_url_entry_ = nullptr;
+        upload_album_check_ = nullptr;
+        upload_status_label_ = nullptr;
+        upload_download_btn_ = nullptr;
+        upload_publish_btn_ = nullptr;
+        pending_upload_query_.clear();
+        pending_upload_album_ = false;
+        // Invalidate any in-flight upload job so its queued log/finish
+        // callbacks cannot touch a later dialog instance.
+        ++upload_job_generation_;
+        // A stale upload idle must not run against the (now-null) dialog
+        // widgets once the dialog is closed.
+        if (upload_idle_source_id_ != 0) {
+            g_source_remove(upload_idle_source_id_);
+            upload_idle_source_id_ = 0;
+        }
+    }
+}
+
+void SearchResultsPage::append_upload_log(const std::string& text) {
+    if (!upload_status_label_) return;
+    std::string current = gtk_label_get_text(GTK_LABEL(upload_status_label_));
+    std::string updated = current.empty() ? text : current + "\n" + text;
+    // Keep the log from growing without bound
+    if (updated.size() > 2000) updated = updated.substr(updated.size() - 2000);
+    gtk_label_set_text(GTK_LABEL(upload_status_label_), updated.c_str());
+    // Scroll to bottom of the dialog
+    if (upload_dialog_) gtk_window_present(GTK_WINDOW(upload_dialog_));
+}
+
+void SearchResultsPage::run_upload_command(const std::vector<std::string>& args,
+                                           std::string& out, std::string& err,
+                                           int& exit_code) {
+    // Build argv for g_spawn_sync
+    std::vector<gchar*> argv;
+    for (const auto& a : args) argv.push_back(const_cast<gchar*>(a.c_str()));
+    argv.push_back(nullptr);
+
+    gchar* stdout_str = nullptr;
+    gchar* stderr_str = nullptr;
+    gint status = 0;
+    GError* error = nullptr;
+
+    // Spawn with absolute paths (no PATH search needed); capture GError so we
+    // can report *why* spawning failed instead of a generic 127.
+    gboolean ok = g_spawn_sync(nullptr, argv.data(), nullptr,
+                               static_cast<GSpawnFlags>(G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD),
+                               nullptr, nullptr,
+                               &stdout_str, &stderr_str, &status, &error);
+
+    if (ok) {
+        out = stdout_str ? stdout_str : "";
+        err = stderr_str ? stderr_str : "";
+        exit_code = g_spawn_check_wait_status(status, nullptr) ? 0 : 1;
+        g_free(stdout_str);
+        g_free(stderr_str);
+    } else {
+        out = "";
+        err = error ? error->message : "failed to spawn process";
+        g_error_free(error);
+        exit_code = 127;
+    }
+}
+
+void SearchResultsPage::run_upload_command_popen(
+    const std::vector<std::string>& args,
+    std::string& out, std::string& err, int& exit_code,
+    const std::function<void(const std::string&)>& on_output) {
+    // Build a shell command string (popen uses /bin/sh -c, so PATH resolution
+    // works reliably even when launched from the desktop environment).
+    // Always single-quote every argument: Apple Music URLs contain '&' and
+    // other shell metacharacters.
+    std::string cmd;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (i > 0) cmd += " ";
+        const std::string& a = args[i];
+        std::string escaped;
+        for (char c : a) {
+            if (c == '\'') escaped += "'\\''";
+            else escaped += c;
+        }
+        cmd += "'" + escaped + "'";
+    }
+    cmd += " 2>&1";
+
+    FILE* pipe = popen(cmd.c_str(), "r");
+    if (!pipe) {
+        out = "";
+        err = "failed to spawn process";
+        exit_code = 127;
+        return;
+    }
+
+    char buffer[4096];
+    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+        std::string line(buffer);
+        out += line;
+        if (on_output) {
+            while (!line.empty() &&
+                   (line.back() == '\n' || line.back() == '\r')) {
+                line.pop_back();
+            }
+            if (!line.empty()) on_output(line);
+        }
+    }
+    int rc = pclose(pipe);
+    if (WIFEXITED(rc)) {
+        exit_code = WEXITSTATUS(rc);
+    } else {
+        exit_code = 1;
+    }
+    err.clear(); // stderr merged into out via "2>&1"
+}
+
+void SearchResultsPage::on_upload_download() {
+    if (!upload_url_entry_) return;
+
+    const char* text = gtk_editable_get_text(
+        GTK_EDITABLE(upload_url_entry_));
+    std::string query = text ? text : "";
+    size_t start = query.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) {
+        append_upload_log("Error: please enter a URL or search text");
+        return;
+    }
+    size_t end = query.find_last_not_of(" \t\r\n");
+    query = query.substr(start, end - start + 1);
+
+    // Remember the query for publishing later
+    pending_upload_query_ = query;
+    pending_upload_album_ = gtk_toggle_button_get_active(
+        GTK_TOGGLE_BUTTON(upload_album_check_));
+
+    gtk_widget_set_sensitive(upload_download_btn_, FALSE);
+    gtk_widget_set_sensitive(upload_publish_btn_, FALSE);
+    append_upload_log("Uploading to cloud (RAM-only): " + query);
+
+    // Run upload in a background thread so the UI stays responsive.
+    // push_media_check --rm stages one FLAC at a time in RAM (/tmp on Arch),
+    // uploads it with a hash-verified key, then deletes that track's staging
+    // dir immediately — peak RAM is one track, not the whole playlist.
+    auto* self = this;
+    std::string query_copy = query;
+    bool album_mode = pending_upload_album_;
+    std::shared_ptr<bool> alive = alive_;
+    uint64_t job_generation = ++upload_job_generation_;
+    std::thread([self, query_copy, album_mode, alive, job_generation]() {
+        std::vector<std::string> args;
+        args.push_back(upload_python());
+        args.push_back(push_media_check_script());
+        args.push_back("--rm");
+        if (album_mode) {
+            args.push_back("album");
+        }
+        args.push_back(query_copy);
+
+        auto on_output = [self, alive, job_generation](const std::string& line) {
+            auto* log_payload = new UploadLogPayload{
+                alive, self, job_generation, line};
+            g_idle_add_full(
+                G_PRIORITY_DEFAULT_IDLE,
+                [](gpointer data) -> gboolean {
+                    auto* p = static_cast<UploadLogPayload*>(data);
+                    if (!p->alive || !*p->alive ||
+                        p->job_generation != p->page->upload_job_generation_) {
+                        return G_SOURCE_REMOVE;
+                    }
+                    p->page->append_upload_log(p->line);
+                    return G_SOURCE_REMOVE;
+                },
+                log_payload, free_upload_log);
+        };
+
+        std::string out, err;
+        int exit_code = 0;
+        self->run_upload_command_popen(args, out, err, exit_code, on_output);
+
+        // Marshal results into a heap payload (copied by value) so the idle
+        // callback never races on shared members or touches a torn-down page.
+        auto* payload = new UploadJobPayload{
+            alive, self, job_generation, UploadJobKind::Download,
+            std::move(out), std::move(err), exit_code};
+        self->upload_idle_source_id_ = g_idle_add_full(
+            G_PRIORITY_DEFAULT_IDLE,
+            [](gpointer data) -> gboolean {
+                auto* p = static_cast<UploadJobPayload*>(data);
+                if (!p->alive || !*p->alive ||
+                    p->job_generation != p->page->upload_job_generation_) {
+                    return G_SOURCE_REMOVE;
+                }
+                p->page->upload_idle_source_id_ = 0;
+                p->page->on_upload_download_finished(p->out, p->err,
+                                                     p->exit_code);
+                return G_SOURCE_REMOVE;
+            },
+            payload, free_upload_job);
+    }).detach();
+}
+
+void SearchResultsPage::on_upload_download_finished(const std::string& out,
+                                                     const std::string& err,
+                                                     int exit_code) {
+    (void)out;
+    (void)err; // output was streamed to the dialog as it arrived
+    append_upload_log("Upload exit code: " + std::to_string(exit_code));
+
+    // push_media_check --rm streams each track: RAM staging, hash-verified
+    // upload, immediate cleanup — nothing saved locally.
+    if (exit_code == 0) {
+        append_upload_log("Upload complete! File(s) uploaded directly to HF bucket.");
+        append_upload_log("Temp staging cleaned up — nothing saved locally.");
+        // Refresh search results to show newly published cloud tracks.
+        // Prefer the active search; if none, use a text query typed into the
+        // upload dialog (URLs themselves are not meaningful search terms).
+        std::string refresh_query = current_query_;
+        if (refresh_query.empty() && !pending_upload_query_.empty() &&
+            pending_upload_query_.find("://") == std::string::npos &&
+            pending_upload_query_.rfind("www.", 0) != 0) {
+            refresh_query = pending_upload_query_;
+        }
+        if (!refresh_query.empty()) {
+            search(refresh_query, ++current_generation_);
+        }
+    } else {
+        append_upload_log("Upload failed. See log above.");
+    }
+    if (upload_download_btn_) {
+        gtk_widget_set_sensitive(upload_download_btn_, TRUE);
+    }
+}
+
+void SearchResultsPage::on_search_activated() {
+    if (!library_service_) return;
+    const char* text = gtk_editable_get_text(
+        GTK_EDITABLE(search_entry_.get()));
+    std::string query = text ? text : "";
+    // Trim whitespace; ignore empty queries.
+    size_t start = query.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) {
+        show_empty_state("Enter a search term");
+        return;
+    }
+    size_t end = query.find_last_not_of(" \t\r\n");
+    query = query.substr(start, end - start + 1);
+    // Always (re)search on explicit activation: clearing and retyping the same
+    // term must run the query again instead of leaving a stale empty state.
+    search(query, ++current_generation_);
 }
 
 } // namespace lollypop

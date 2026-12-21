@@ -26,8 +26,11 @@
 #include <unistd.h>
 #include <iostream>
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <optional>
 #include <vector>
 #include <atomic>
@@ -105,6 +108,34 @@ struct AudioEngine::Impl {
     // Last loaded file path for error recovery
     std::string last_loaded_file;
 
+    // [NEW] Asynchronous load context (spec 5.3/5.6). Guarded by
+    // callback_mutex. request_id == load_generation value for this load.
+    enum class LoadStage { None, WaitingForNull, Prerolling, Ready, Failed, Cancelled };
+    struct LoadContext {
+        uint64_t request_id = 0;
+        MediaSource source;
+        LoadOptions options;
+        LoadStage stage = LoadStage::None;
+    };
+    LoadContext load_ctx;
+    MediaTransport current_transport = MediaTransport::LocalFile;
+    bool pipeline_built_for_transport = false;
+    std::function<void(uint64_t, LoadState, const std::string&)> load_state_cb;
+    std::function<void(int)> buffering_progress_cb;
+    // Shared callback state so idle-posted notifications never dereference a
+    // destroyed AudioEngine (same pattern as VizCallbackState).
+    struct LoadCallbackState {
+        std::mutex mutex;
+        std::function<void(uint64_t, LoadState, const std::string&)> cb;
+    };
+    std::shared_ptr<LoadCallbackState> load_cb_state =
+        std::make_shared<LoadCallbackState>();
+    void emit_load_state(uint64_t request_id, LoadState state, const std::string& error);
+    void queue_load_notification(uint64_t request_id, LoadState state,
+                                  const std::string& error);
+    void apply_source_location(const MediaSource& source);
+    bool build_pipeline_for(const MediaSource& source);
+
     // Gapless playback support
     bool gapless_enabled = false;
     std::string next_file_path;
@@ -125,6 +156,7 @@ struct AudioEngine::Impl {
 
     void remove_sources();
     bool build_pipeline(const std::string& uri);
+    bool build_pipeline_for_transport(MediaTransport transport, const std::string& location);
     void destroy_pipeline();
     static void on_decodebin_pad_added(GstElement* decodebin, GstPad* pad,
                                        gpointer user_data);
@@ -286,10 +318,17 @@ void AudioEngine::shutdown() {
         impl->eos_cb = nullptr;
         impl->error_cb = nullptr;
         impl->track_swapped_cb = nullptr;
+        impl->load_state_cb = nullptr;
+        impl->buffering_progress_cb = nullptr;
+        impl->load_ctx.stage = Impl::LoadStage::Cancelled;
     }
     {
         std::lock_guard<std::mutex> viz_lock(impl->viz_state->mutex);
         impl->viz_state->cb = nullptr;
+    }
+    {
+        std::lock_guard<std::mutex> load_lock(impl->load_cb_state->mutex);
+        impl->load_cb_state->cb = nullptr;
     }
 
     impl->current_state = PlaybackState::Stopped;
@@ -356,13 +395,29 @@ bool AudioEngine::Impl::build_pipeline(const std::string& uri) {
         return false;
     }
 
-    // filesrc
-    filesrc = gst_element_factory_make("filesrc", "filesrc");
+    // Source element: filesrc (local) or souphttpsrc (HTTP) [NEW transport].
+    const char* src_factory =
+        current_transport == MediaTransport::HttpStream ? "souphttpsrc" : "filesrc";
+    filesrc = gst_element_factory_make(src_factory, "source");
     if (!filesrc) {
-        std::cerr << "AudioEngine: Failed to create filesrc" << std::endl;
+        // Fall back to filesrc so local playback is never lost because the
+        // HTTP plugin is absent on a deployment machine.
+        if (current_transport == MediaTransport::HttpStream) {
+            std::cerr << "AudioEngine: souphttpsrc unavailable, falling back to filesrc"
+                      << std::endl;
+            filesrc = gst_element_factory_make("filesrc", "source");
+        }
+    }
+    if (!filesrc) {
+        std::cerr << "AudioEngine: Failed to create source element" << std::endl;
         return false;
     }
     g_object_set(filesrc, "location", uri.c_str(), nullptr);
+    if (current_transport == MediaTransport::HttpStream &&
+        g_object_class_find_property(G_OBJECT_GET_CLASS(filesrc), "timeout") != nullptr) {
+        g_object_set(filesrc, "timeout", 30, nullptr);
+    }
+    pipeline_built_for_transport = true;
 
     // decodebin
     decodebin = gst_element_factory_make("decodebin", "decodebin");
@@ -550,6 +605,59 @@ bool AudioEngine::Impl::build_pipeline(const std::string& uri) {
     }
     gst_object_unref(audio_queue_sink);
 
+    return true;
+}
+
+void AudioEngine::Impl::emit_load_state(uint64_t request_id, LoadState state,
+                                        const std::string& error) {
+    std::function<void(uint64_t, LoadState, const std::string&)> cb;
+    {
+        std::lock_guard<std::mutex> lock(load_cb_state->mutex);
+        cb = load_cb_state->cb;
+    }
+    if (cb) cb(request_id, state, error);
+}
+
+void AudioEngine::Impl::queue_load_notification(uint64_t request_id, LoadState state,
+                                                const std::string& error) {
+    struct Payload {
+        std::shared_ptr<LoadCallbackState> st;
+        uint64_t id;
+        LoadState state;
+        std::string error;
+    };
+    auto* payload = new Payload{load_cb_state, request_id, state, error};
+    g_idle_add_full(G_PRIORITY_DEFAULT, [](gpointer data) -> gboolean {
+        auto* p = static_cast<Payload*>(data);
+        std::function<void(uint64_t, LoadState, const std::string&)> cb;
+        {
+            std::lock_guard<std::mutex> lock(p->st->mutex);
+            cb = p->st->cb;
+        }
+        if (cb) cb(p->id, p->state, p->error);
+        delete p;
+        return G_SOURCE_REMOVE;
+    }, payload, nullptr);
+}
+
+void AudioEngine::Impl::apply_source_location(const MediaSource& source) {
+    if (!filesrc) return;
+    if (source.transport == MediaTransport::LocalFile &&
+        source.uri.rfind("file://", 0) == 0) {
+        std::string path = source.uri.substr(7);
+        g_object_set(filesrc, "location", path.c_str(), nullptr);
+    } else {
+        g_object_set(filesrc, "location", source.uri.c_str(), nullptr);
+    }
+}
+
+bool AudioEngine::Impl::build_pipeline_for(const MediaSource& source) {
+    current_transport = source.transport;
+    pipeline_built_for_transport = false;
+    if (!build_pipeline(source.uri)) {
+        destroy_pipeline();
+        return false;
+    }
     return true;
 }
 
@@ -823,6 +931,124 @@ bool AudioEngine::load_track(const std::string& file_path) {
     return true;
 }
 
+uint64_t AudioEngine::load_source(const MediaSource& source,
+                                  const LoadOptions& options) {
+    Impl* impl = impl_.get();
+    if (!impl || !impl->initialized) return 0;
+    if (source.uri.empty()) return 0;
+    if (source.transport == MediaTransport::LocalFile) {
+        std::string path = source.uri;
+        if (path.rfind("file://", 0) == 0) path = path.substr(7);
+        if (access(path.c_str(), F_OK) != 0) {
+            std::cerr << "AudioEngine: Local source does not exist: " << path << std::endl;
+            return 0;
+        }
+    }
+
+    const uint64_t request_id = ++impl->load_generation;
+    MediaSource stored = source;
+    {
+        std::lock_guard<std::mutex> lock(impl->next_track_mutex);
+        impl->clear_next_track();
+        impl->track_swapped_pending.store(false);
+        impl->swapped_file_path.clear();
+    }
+    // Supersede any active load.
+    {
+        std::lock_guard<std::mutex> lock(impl->callback_mutex);
+        if (impl->load_ctx.stage == Impl::LoadStage::WaitingForNull ||
+            impl->load_ctx.stage == Impl::LoadStage::Prerolling ||
+            impl->load_ctx.stage == Impl::LoadStage::Ready) {
+            const uint64_t old_id = impl->load_ctx.request_id;
+            impl->load_ctx.stage = Impl::LoadStage::Cancelled;
+            impl->queue_load_notification(old_id, LoadState::Cancelled, {});
+        }
+        impl->load_ctx.request_id = request_id;
+        impl->load_ctx.source = stored;
+        impl->load_ctx.options = options;
+        impl->load_ctx.stage = Impl::LoadStage::WaitingForNull;
+    }
+
+    const bool need_rebuild =
+        !impl->pipeline ||
+        !impl->pipeline_built_for_transport ||
+        impl->current_transport != source.transport;
+    if (need_rebuild) {
+        if (impl->pipeline) impl->destroy_pipeline();
+        impl->current_transport = source.transport;
+        std::string location = source.uri;
+        if (!impl->build_pipeline(location)) {
+            impl->destroy_pipeline();
+            std::lock_guard<std::mutex> lock(impl->callback_mutex);
+            impl->load_ctx.stage = Impl::LoadStage::Failed;
+            impl->queue_load_notification(request_id, LoadState::Failed,
+                                          "failed to build pipeline");
+            return request_id;
+        }
+        impl->remove_sources();
+        GstBus* bus = gst_pipeline_get_bus(GST_PIPELINE(impl->pipeline));
+        impl->bus_watch_id = gst_bus_add_watch(bus, Impl::bus_callback, this);
+        gst_object_unref(bus);
+        impl->position_timeout_id = g_timeout_add(33, Impl::position_timeout, this);
+        {
+            std::lock_guard<std::mutex> lock(impl->callback_mutex);
+            impl->current_state = PlaybackState::Stopped;
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(impl->callback_mutex);
+        impl->audio_pad_linked = false;
+        impl->last_loaded_file =
+            source.transport == MediaTransport::LocalFile ? source.uri : std::string{};
+    }
+    impl->queue_load_notification(request_id, LoadState::Loading, {});
+    // Async transition to NULL; completion driven by bus STATE_CHANGED.
+    // A freshly built (or already stopped) pipeline is already in NULL and
+    // posts no STATE_CHANGED, so proceed to preroll directly in that case.
+    gst_element_set_state(GST_ELEMENT(impl->pipeline), GST_STATE_NULL);
+    {
+        GstState cur = GST_STATE_NULL;
+        bool at_null = gst_element_get_state(GST_ELEMENT(impl->pipeline), &cur, nullptr, 0) !=
+                           GST_STATE_CHANGE_FAILURE &&
+                       cur == GST_STATE_NULL;
+        if (at_null) {
+            Impl::LoadContext ctx;
+            {
+                std::lock_guard<std::mutex> lock(impl->callback_mutex);
+                ctx = impl->load_ctx;
+            }
+            if (ctx.stage == Impl::LoadStage::WaitingForNull &&
+                ctx.request_id == request_id) {
+                impl->apply_source_location(ctx.source);
+                impl->audio_pad_linked = false;
+                {
+                    std::lock_guard<std::mutex> lock(impl->callback_mutex);
+                    if (impl->load_ctx.request_id == request_id) {
+                        impl->load_ctx.stage = Impl::LoadStage::Prerolling;
+                    }
+                }
+                gst_element_set_state(GST_ELEMENT(impl->pipeline), GST_STATE_PAUSED);
+            }
+        }
+    }
+    return request_id;
+}
+
+void AudioEngine::cancel_load(uint64_t request_id) {
+    Impl* impl = impl_.get();
+    if (!impl || !impl->pipeline) return;
+    uint64_t current = 0;
+    {
+        std::lock_guard<std::mutex> lock(impl->callback_mutex);
+        current = impl->load_ctx.request_id;
+        if (request_id != 0 && request_id != current) return;
+        impl->load_ctx.stage = Impl::LoadStage::Cancelled;
+    }
+    gst_element_set_state(GST_ELEMENT(impl->pipeline), GST_STATE_NULL);
+    impl->queue_load_notification(current, LoadState::Cancelled, {});
+}
+
 void AudioEngine::play() {
     Impl* impl = impl_.get();
     if (!impl || !impl->pipeline) return;
@@ -959,6 +1185,61 @@ double AudioEngine::get_volume() const {
 
 namespace {
 
+// B137: communicate with a hard deadline.  The old bare
+// g_subprocess_communicate() blocked forever if pactl/PulseAudio wedged,
+// freezing whichever thread enumerated devices.
+//
+// The previous async/main-context implementation could hang forever after
+// the timeout (default vs thread-default context mismatch) and iterating the
+// global default context from a worker thread raced the GTK main loop.  Use
+// the synchronous communicate call plus a watchdog thread that force-exits
+// the child on timeout; force_exit closes the pipes so communicate returns
+// within its 2 s budget even if the child ignores SIGTERM.
+bool communicate_timeout(GSubprocess* proc, int timeout_ms, GBytes** out, GError** error) {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool finished = false;
+    g_object_ref(proc);
+    std::thread watchdog([&]() {
+        std::unique_lock<std::mutex> lock(mu);
+        if (!cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                         [&]() { return finished; })) {
+            lock.unlock();
+            g_subprocess_force_exit(proc);
+        }
+    });
+
+    GBytes* bytes = nullptr;
+    GError* err = nullptr;
+    const gboolean ok = g_subprocess_communicate(proc, nullptr, nullptr,
+                                                  &bytes, nullptr, &err);
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        finished = true;
+    }
+    cv.notify_one();
+    watchdog.join();
+    g_object_unref(proc);
+
+    if (!ok) {
+        if (error != nullptr) {
+            *error = err;
+        } else if (err != nullptr) {
+            g_error_free(err);
+        }
+        if (bytes != nullptr) {
+            g_bytes_unref(bytes);
+        }
+        return false;
+    }
+    if (out != nullptr) {
+        *out = bytes;
+    } else if (bytes != nullptr) {
+        g_bytes_unref(bytes);
+    }
+    return true;
+}
+
 // Run pactl and return stdout; empty string on any failure.
 std::string run_pactl(const std::vector<const char*>& args) {
     std::vector<const char*> argv = args;
@@ -978,8 +1259,7 @@ std::string run_pactl(const std::vector<const char*>& args) {
         return {};
     }
     GBytes* out = nullptr;
-    const bool ok = g_subprocess_communicate(proc, nullptr, nullptr, &out,
-                                             nullptr, &error);
+    const bool ok = communicate_timeout(proc, 2000, &out, &error);   // B137
     g_object_unref(proc);
     if (!ok || out == nullptr) {
         if (error != nullptr) {
@@ -1212,6 +1492,20 @@ void AudioEngine::set_track_swapped_callback(TrackSwappedCallback cb) {
     impl_->track_swapped_cb = std::move(cb);
 }
 
+void AudioEngine::set_load_state_callback(LoadStateCallback cb) {
+    {
+        std::lock_guard<std::mutex> lock(impl_->callback_mutex);
+        impl_->load_state_cb = cb;
+    }
+    std::lock_guard<std::mutex> lock(impl_->load_cb_state->mutex);
+    impl_->load_cb_state->cb = std::move(cb);
+}
+
+void AudioEngine::set_buffering_progress_callback(BufferingProgressCallback cb) {
+    std::lock_guard<std::mutex> lock(impl_->callback_mutex);
+    impl_->buffering_progress_cb = std::move(cb);
+}
+
 void AudioEngine::set_viz_samples_callback(VizSamplesCallback cb) {
     std::lock_guard<std::mutex> lock(impl_->viz_state->mutex);
     impl_->viz_state->cb = std::move(cb);
@@ -1236,6 +1530,31 @@ void AudioEngine::Impl::handle_message(GstMessage* msg) {
                 GstState old_state, new_state, pending_state;
                 gst_message_parse_state_changed(msg, &old_state, &new_state,
                                                 &pending_state);
+                // [NEW] Async load stage: NULL reached -> preroll.
+                {
+                    LoadContext ctx;
+                    {
+                        std::lock_guard<std::mutex> lock(callback_mutex);
+                        ctx = load_ctx;
+                    }
+                    if (ctx.stage == LoadStage::WaitingForNull &&
+                        (new_state == GST_STATE_NULL || new_state == GST_STATE_READY) &&
+                        ctx.request_id == load_generation.load()) {
+                        apply_source_location(ctx.source);
+                        audio_pad_linked = false;
+                        {
+                            std::lock_guard<std::mutex> lock(callback_mutex);
+                            if (load_ctx.request_id == ctx.request_id) {
+                                load_ctx.stage = LoadStage::Prerolling;
+                            }
+                        }
+                        gst_element_set_state(GST_ELEMENT(pipeline), GST_STATE_PAUSED);
+                    } else if (ctx.stage == LoadStage::Ready &&
+                               new_state == GST_STATE_PLAYING &&
+                               ctx.request_id == load_generation.load()) {
+                        emit_load_state(ctx.request_id, LoadState::Playing, {});
+                    }
+                }
 
                 PlaybackState new_playback_state = PlaybackState::Stopped;
                 switch (new_state) {
@@ -1270,6 +1589,38 @@ void AudioEngine::Impl::handle_message(GstMessage* msg) {
             break;
         }
         case GST_MESSAGE_ASYNC_DONE: {
+            // [NEW] Preroll completion for the async load path.
+            {
+                LoadContext ctx;
+                {
+                    std::lock_guard<std::mutex> lock(callback_mutex);
+                    ctx = load_ctx;
+                }
+                if (ctx.stage == LoadStage::Prerolling &&
+                    ctx.request_id == load_generation.load()) {
+                    bool ok = audio_pad_linked;
+                    {
+                        std::lock_guard<std::mutex> lock(callback_mutex);
+                        if (load_ctx.request_id == ctx.request_id) {
+                            load_ctx.stage = ok ? LoadStage::Ready : LoadStage::Failed;
+                        }
+                        if (ok && ctx.source.transport == MediaTransport::LocalFile)
+                            last_loaded_file = ctx.source.uri;
+                    }
+                    if (ok) {
+                        emit_load_state(ctx.request_id, LoadState::Ready, {});
+                    } else if (ctx.options.expected_duration.has_value()) {
+                        // No pad yet but caller supplied a duration: still
+                        // report ready; decodebin may link moments later.
+                        std::lock_guard<std::mutex> lock(callback_mutex);
+                        load_ctx.stage = LoadStage::Ready;
+                        emit_load_state(ctx.request_id, LoadState::Ready, {});
+                    } else {
+                        emit_load_state(ctx.request_id, LoadState::Failed,
+                                        "no audio stream");
+                    }
+                }
+            }
             // Only emit position if this is the current load generation
             double pos = 0.0, dur = 0.0;
             {
@@ -1340,10 +1691,20 @@ void AudioEngine::Impl::handle_message(GstMessage* msg) {
             }
             ErrorCallback error_cb_copy;
             StateCallback state_cb_copy;
+            uint64_t failed_request = 0;
             {
                 std::lock_guard<std::mutex> lock(callback_mutex);
                 error_cb_copy = error_cb;
                 state_cb_copy = state_cb;
+                if (load_ctx.stage == LoadStage::WaitingForNull ||
+                    load_ctx.stage == LoadStage::Prerolling ||
+                    load_ctx.stage == LoadStage::Ready) {
+                    failed_request = load_ctx.request_id;
+                    load_ctx.stage = LoadStage::Failed;
+                }
+            }
+            if (failed_request != 0) {
+                emit_load_state(failed_request, LoadState::Failed, error);
             }
             if (error_cb_copy) error_cb_copy(error);
             if (state_cb_copy)
@@ -1353,6 +1714,14 @@ void AudioEngine::Impl::handle_message(GstMessage* msg) {
         case GST_MESSAGE_BUFFERING: {
             gint percent = 0;
             gst_message_parse_buffering(msg, &percent);
+            {
+                std::function<void(int)> progress_cb;
+                {
+                    std::lock_guard<std::mutex> lock(callback_mutex);
+                    progress_cb = buffering_progress_cb;
+                }
+                if (progress_cb) progress_cb(percent);
+            }
             StateCallback cb;
             PlaybackState emitted_state = PlaybackState::Stopped;
             bool emit = false;
