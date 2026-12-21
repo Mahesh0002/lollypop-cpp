@@ -56,6 +56,22 @@ public:
     bool is_track_liked(const std::string& track_id);
     void update_play_count(const std::string& track_id);
     void update_last_played(const std::string& track_id);
+
+    // --- Listening history (spec 4.3) ---
+    struct ListeningHistoryEntry {
+        int64_t id = 0;
+        std::string track_id;        // playback identifier ("remote:<id>" for cloud)
+        std::string entry_id;        // queue_entry_id, empty when not from a queue
+        std::string source;          // local / cloud / ram / disk
+        int64_t started_at = 0;      // unix seconds
+        int64_t played_ms = 0;
+        bool completed = false;
+        double position_seconds = 0.0;
+    };
+    std::vector<ListeningHistoryEntry> get_recent_listening_history(
+        int limit = 50) const;
+    bool record_listening_history(const ListeningHistoryEntry& entry);
+
     bool insert_tracks_batch(const std::vector<Track>& tracks);
     std::vector<Track> get_tracks_by_ids(const std::vector<std::string>& track_ids);
     std::vector<Track> get_tracks_by_album(const std::string& album_id);

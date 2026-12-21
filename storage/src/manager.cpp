@@ -93,7 +93,7 @@ namespace lollypop {
 struct StorageManager::Impl {
     sqlite3* db = nullptr;
     std::string db_path;
-    int schema_version = 8;
+    int schema_version = 9;
 
     std::mutex ro_mutex;
     std::vector<sqlite3*> read_only_connections;
@@ -412,6 +412,34 @@ bool StorageManager::migrate_schema(int from_version, int to_version) {
         char* error = nullptr;
         if (sqlite3_exec(impl_->db, sql, nullptr, nullptr, &error) != SQLITE_OK) {
             std::cerr << "Schema migration v8 failed: " << (error ? error : "unknown") << std::endl;
+            sqlite3_free(error);
+            return false;
+        }
+    }
+
+    if (from_version < 9) {
+        // [NEW] Listening history (spec 4.3). Tracks what was played, when,
+        // and from which source, to support Previous/history navigation and
+        // diagnostics. Additive only.
+        const char* sql = R"(
+            CREATE TABLE IF NOT EXISTS listening_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id TEXT NOT NULL,
+                entry_id TEXT DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'local',
+                started_at INTEGER NOT NULL DEFAULT 0,
+                played_ms INTEGER NOT NULL DEFAULT 0,
+                completed INTEGER NOT NULL DEFAULT 0,
+                position_seconds REAL NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_listening_history_track
+                ON listening_history(track_id);
+            CREATE INDEX IF NOT EXISTS idx_listening_history_started
+                ON listening_history(started_at DESC);
+        )";
+        char* error = nullptr;
+        if (sqlite3_exec(impl_->db, sql, nullptr, nullptr, &error) != SQLITE_OK) {
+            std::cerr << "Schema migration v9 failed: " << (error ? error : "unknown") << std::endl;
             sqlite3_free(error);
             return false;
         }
@@ -2324,6 +2352,61 @@ void StorageManager::update_last_played(const std::string& track_id) {
     sqlite3_bind_text(stmt, 2, track_id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
+}
+
+bool StorageManager::record_listening_history(
+    const ListeningHistoryEntry& entry) {
+    const char* sql = R"(
+        INSERT INTO listening_history
+            (track_id, entry_id, source, started_at, played_ms, completed,
+             position_seconds)
+        VALUES (?, ?, ?, ?, ?, ?, ?);)";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(stmt, 1, entry.track_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, entry.entry_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, entry.source.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 4, entry.started_at);
+    sqlite3_bind_int64(stmt, 5, entry.played_ms);
+    sqlite3_bind_int(stmt, 6, entry.completed ? 1 : 0);
+    sqlite3_bind_double(stmt, 7, entry.position_seconds);
+    int rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE;
+}
+
+std::vector<StorageManager::ListeningHistoryEntry>
+StorageManager::get_recent_listening_history(int limit) const {
+    std::vector<ListeningHistoryEntry> out;
+    if (limit <= 0) return out;
+    const char* sql = R"(
+        SELECT id, track_id, entry_id, source, started_at, played_ms,
+               completed, position_seconds
+        FROM listening_history
+        ORDER BY started_at DESC, id DESC
+        LIMIT ?;)";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    sqlite3_bind_int(stmt, 1, limit);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        ListeningHistoryEntry e;
+        e.id = sqlite3_column_int64(stmt, 0);
+        e.track_id =
+            reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+        e.entry_id =
+            reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+        e.source =
+            reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+        e.started_at = sqlite3_column_int64(stmt, 4);
+        e.played_ms = sqlite3_column_int64(stmt, 5);
+        e.completed = sqlite3_column_int(stmt, 6) != 0;
+        e.position_seconds = sqlite3_column_double(stmt, 7);
+        out.push_back(std::move(e));
+    }
+    sqlite3_finalize(stmt);
+    return out;
 }
 
 bool StorageManager::begin_transaction() {

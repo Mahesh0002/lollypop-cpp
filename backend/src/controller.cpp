@@ -3010,8 +3010,10 @@ bool BackendController::start_queue_index(size_t index) {
     audio_error_recovery_scheduled_.store(false);
 
     if (entry_id.rfind("remote:", 0) == 0) {
-        start_remote_queue_entry(entry_id.substr(7), generation);
+        const std::string remote_id = entry_id.substr(7);
+        start_remote_queue_entry(remote_id, generation);
         position_ = 0.0;
+        record_history_entry("remote:" + remote_id, entry_id, "cloud");
     } else {
         {
             std::lock_guard<std::mutex> lock(storage_mutex_);
@@ -3019,6 +3021,7 @@ bool BackendController::start_queue_index(size_t index) {
         }
         duration_ = current_track_.duration;
         position_ = 0.0;
+        record_history_entry(current_track_.id, entry_id, "local");
 
         if (current_track_.id.empty()) {
             std::cerr << "BackendController: Track not found in queue" << std::endl;
@@ -3087,6 +3090,32 @@ void BackendController::update_play_statistics() {
     invalidate_read_caches();
     current_track_.play_count++;
     current_track_.last_played = static_cast<int64_t>(std::time(nullptr));
+}
+
+void BackendController::record_history_entry(const std::string& track_id,
+                                             const std::string& entry_id,
+                                             const std::string& source) {
+    if (track_id.empty()) return;
+    std::lock_guard<std::mutex> lock(history_mutex_);
+    if (!history_stack_.empty() && history_stack_.back().entry_id == entry_id) {
+        // Restarting the same entry: refresh its started_at instead of
+        // pushing a duplicate.
+        history_stack_.back().started_at = std::time(nullptr);
+    } else {
+        history_stack_.push_back(HistoryEntry{track_id, entry_id, source,
+                                              std::time(nullptr)});
+        if (history_stack_.size() > kMaxHistorySize)
+            history_stack_.erase(history_stack_.begin());
+    }
+    if (storage_) {
+        std::lock_guard<std::mutex> slock(storage_mutex_);
+        StorageManager::ListeningHistoryEntry e;
+        e.track_id = track_id;
+        e.entry_id = entry_id;
+        e.source = source;
+        e.started_at = history_stack_.back().started_at;
+        storage_->record_listening_history(e);
+    }
 }
 
 void BackendController::toggle_play_pause() {
@@ -3226,20 +3255,37 @@ void BackendController::previous_track() {
         return;
     }
 
-    // Internal source: use queue manager with 3-second restart logic.
+    // Internal source: 3-second Previous rule.
     if (position_ > 3.0) {
         // Restart current track if more than 3 seconds in.
         seek(0.0);
         return;
     }
 
-    auto prev_idx = queue_manager_->previous_index();
-    if (!prev_idx.has_value()) {
-        // Already at the first track: restart it.
-        seek(0.0);
-        return;
+    // Within the first 3 seconds, go to the most recent prior history entry
+    // without reordering the queue (spec 3.6). Fall back to restarting the
+    // current track when there is no prior history entry or it is no longer
+    // in the queue.
+    const std::string current_entry = queue_manager_->current_entry_id();
+    std::string prev_entry_id;
+    {
+        std::lock_guard<std::mutex> lock(history_mutex_);
+        for (auto it = history_stack_.rbegin();
+             it != history_stack_.rend(); ++it) {
+            if (it->entry_id == current_entry) continue;
+            prev_entry_id = it->entry_id;
+            break;
+        }
     }
-    start_queue_index(*prev_idx);
+    if (!prev_entry_id.empty()) {
+        const size_t prev_index = queue_manager_->index_of(prev_entry_id);
+        if (prev_index < queue_manager_->entries().size()) {
+            start_queue_index(prev_index);
+            return;
+        }
+    }
+    // No usable prior history entry: restart the current track.
+    seek(0.0);
 }
 
 void BackendController::seek(double position_seconds) {

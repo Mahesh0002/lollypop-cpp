@@ -432,6 +432,50 @@ TEST_F(StorageTest, StringInterning) {
     EXPECT_EQ(albums[0].title, "Same Album");
 }
 
+TEST_F(StorageTest, ListeningHistoryRecordAndRetrieve) {
+    StorageManager::ListeningHistoryEntry e1;
+    e1.track_id = "track-1";
+    e1.entry_id = "qe-aaaa";
+    e1.source = "local";
+    e1.started_at = 1000;
+    e1.played_ms = 5000;
+    e1.completed = true;
+    e1.position_seconds = 5.0;
+    ASSERT_TRUE(storage->record_listening_history(e1));
+
+    StorageManager::ListeningHistoryEntry e2;
+    e2.track_id = "track-2";
+    e2.entry_id = "qe-bbbb";
+    e2.source = "cloud";
+    e2.started_at = 2000;
+    ASSERT_TRUE(storage->record_listening_history(e2));
+
+    // Most recent first.
+    auto history = storage->get_recent_listening_history();
+    ASSERT_EQ(history.size(), 2u);
+    EXPECT_EQ(history[0].track_id, "track-2");
+    EXPECT_EQ(history[0].source, "cloud");
+    EXPECT_EQ(history[0].entry_id, "qe-bbbb");
+    EXPECT_EQ(history[1].track_id, "track-1");
+    EXPECT_EQ(history[1].source, "local");
+    EXPECT_TRUE(history[1].completed);
+    EXPECT_DOUBLE_EQ(history[1].position_seconds, 5.0);
+}
+
+TEST_F(StorageTest, ListeningHistoryLimit) {
+    for (int i = 0; i < 5; ++i) {
+        StorageManager::ListeningHistoryEntry e;
+        e.track_id = "track-" + std::to_string(i);
+        e.source = "local";
+        e.started_at = i;
+        ASSERT_TRUE(storage->record_listening_history(e));
+    }
+    auto history = storage->get_recent_listening_history(3);
+    ASSERT_EQ(history.size(), 3u);
+    EXPECT_EQ(history[0].track_id, "track-4");
+    EXPECT_EQ(history[2].track_id, "track-2");
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

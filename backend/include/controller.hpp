@@ -553,6 +553,19 @@ private:
     double position_ = 0.0;
     double duration_ = 0.0;
 
+    // Listening history stack (most recent entry at the back). Used by the
+    // 3-second Previous rule: going back to a prior history entry must not
+    // reorder the queue. Capped at kMaxHistorySize.
+    static constexpr size_t kMaxHistorySize = 200;
+    struct HistoryEntry {
+        std::string track_id;
+        std::string entry_id;
+        std::string source;      // local / cloud / ram / disk
+        int64_t started_at = 0;  // unix seconds
+    };
+    std::vector<HistoryEntry> history_stack_;
+    std::mutex history_mutex_;
+
     // Seek debounce and generation tracking.
     std::atomic<uint64_t> seek_generation_{0};
     guint seek_debounce_timer_id_ = 0;
@@ -629,6 +642,9 @@ private:
     void persist_queue_v2();
     void update_play_statistics();
     void persist_queue();
+    void record_history_entry(const std::string& track_id,
+                              const std::string& entry_id,
+                              const std::string& source);
 
     bool load_metadata_cache();
     void save_metadata_cache();
