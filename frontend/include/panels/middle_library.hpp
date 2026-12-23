@@ -69,8 +69,6 @@ private:
     std::unordered_map<std::string, std::unique_ptr<LibraryPage>> pages_;
     std::string active_page_id_;
 
-    // Search history replay still uses a generation token.
-    uint64_t search_generation_ = 0;
     // Lifetime token for timeout callbacks. Plain C++ objects are not
     // GObjects, so GWeakRef must never be used on `this`.
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);

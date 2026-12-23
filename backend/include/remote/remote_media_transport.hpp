@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -8,6 +9,7 @@
 #include "remote/cancellation.hpp"
 #include "remote/remote_error.hpp"
 namespace lollypop {
+struct RemoteMediaTransportShareState;
 // [NEW] HTTP transport (spec 9.3): manual redirect handling with a host
 // allowlist, Range validation, cancellation, and bounded retries. The
 // Authorization header is dropped before any cross-host redirect target.
@@ -32,6 +34,7 @@ class RemoteMediaTransport {
 public:
     using ProgressCallback = std::function<void(uint64_t downloaded, uint64_t total)>;
     explicit RemoteMediaTransport(std::vector<std::string> host_allowlist);
+    ~RemoteMediaTransport();
     void set_host_allowlist(std::vector<std::string> hosts) { allowlist_ = std::move(hosts); }
     const std::vector<std::string>& host_allowlist() const { return allowlist_; }
     // Resolve with manual redirects. token (if any) is sent only to the
@@ -59,5 +62,6 @@ public:
                                          const CancellationToken& cancel);
 private:
     std::vector<std::string> allowlist_;
+    std::unique_ptr<RemoteMediaTransportShareState> share_;
 };
 }  // namespace lollypop

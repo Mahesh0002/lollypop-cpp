@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -101,6 +102,7 @@ private:
     };
 
     void evict_to_fit(uint64_t needed_bytes);
+    void evict_lru_locked();
     uint64_t now_ms() const;
 
     mutable std::mutex mutex_;
@@ -110,9 +112,10 @@ private:
 
     // Key: content_id + "|" + chunk_index
     std::unordered_map<std::string, ChunkEntry> chunks_;
-    // LRU list: keys ordered from least-recently-used (front) to most (back).
-    std::vector<std::string> lru_order_;
-    std::unordered_map<std::string, size_t> lru_index_;
+    // LRU list: front = MRU, back = LRU. O(1) move-to-front via splice.
+    std::list<std::string> lru_order_;
+    // Map from key to iterator in lru_order_ for O(1) updates.
+    std::unordered_map<std::string, std::list<std::string>::iterator> lru_index_;
 
     // Counters (monotonic, no reset).
     std::atomic<uint64_t> hits_{0};

@@ -511,6 +511,10 @@ void AudioEngine::Impl::push_cached_chunk() {
                 current = true;
             }
         }
+        // Trigger prefetch of next chunks for smooth streaming
+        if (current) {
+            source->prefetch_next_chunks(cloud_position_, 4);
+        }
         if (current && result.eof) {
             g_signal_emit_by_name(appsrc, "end-of-stream", nullptr);
         }
@@ -545,7 +549,7 @@ bool AudioEngine::Impl::build_pipeline(const std::string& uri) {
                          G_CALLBACK(Impl::on_appsrc_need_data), this);
         g_signal_connect(appsrc, "seek-data",
                          G_CALLBACK(Impl::on_appsrc_seek_data), this);
-        // Start not-linked; link to decodebin after caps are known.
+        // No caps set - decodebin will autodetect from FLAC data
     } else {
         const char* src_factory =
             current_transport == MediaTransport::HttpStream ? "souphttpsrc" : "filesrc";
@@ -617,8 +621,12 @@ bool AudioEngine::Impl::build_pipeline(const std::string& uri) {
                      nullptr);
     }
 
-    // Validate all elements
-    if (!filesrc || !decodebin || !audioconvert || !audioresample || !tee ||
+    // Validate all elements. CachedStream uses appsrc (filesrc is null), so
+    // check the transport's actual source element instead of requiring both.
+    const bool has_source =
+        (current_transport == MediaTransport::CachedStream) ? (appsrc != nullptr)
+                                                            : (filesrc != nullptr);
+    if (!has_source || !decodebin || !audioconvert || !audioresample || !tee ||
         !viz_queue || !viz_audioconvert || !viz_audioresample ||
         !viz_capsfilter || !appsink || !audio_queue || !volume_element ||
         !autoaudiosink) {
@@ -967,140 +975,24 @@ void AudioEngine::Impl::clear_next_track() {
 // Playback control
 // ---------------------------------------------------------------------------
 
-bool AudioEngine::load_track(const std::string& file_path) {
-    Impl* impl = impl_.get();
-    if (!impl) return false;
-
+uint64_t AudioEngine::load_track(const std::string& file_path) {
     if (file_path.empty()) {
         std::cerr << "AudioEngine: Empty file path" << std::endl;
-        return false;
+        return 0;
     }
 
     if (access(file_path.c_str(), F_OK) != 0) {
         std::cerr << "AudioEngine: File does not exist: " << file_path
                   << std::endl;
-        return false;
+        return 0;
     }
 
-    // Lazy pipeline creation: build pipeline on first load.
-    if (!impl->pipeline) {
-        if (!impl->build_pipeline(file_path)) {
-            // Tear down any partially built elements so a retry can rebuild.
-            impl->destroy_pipeline();
-            return false;
-        }
-        // Bus watch for messages.
-        impl->remove_sources();
-        GstBus* bus = gst_pipeline_get_bus(GST_PIPELINE(impl->pipeline));
-        impl->bus_watch_id = gst_bus_add_watch(bus, Impl::bus_callback, this);
-        gst_object_unref(bus);
-
-        // Position polling timer (33ms ~= 30fps) for smooth karaoke fill.
-        impl->position_timeout_id = g_timeout_add(33, Impl::position_timeout,
-                                                  this);
-
-        impl->current_state = PlaybackState::Stopped;
-    }
-
-    // Increment load generation to invalidate any pending callbacks
-    uint64_t gen = ++impl->load_generation;
-
-    // Clear any preloaded next track (manual load invalidates it).
-    {
-        std::lock_guard<std::mutex> lock(impl->next_track_mutex);
-        impl->clear_next_track();
-        impl->track_swapped_pending.store(false);
-        impl->swapped_file_path.clear();
-    }
-
-    // Stop the pipeline first if it's running - wait for NULL to settle
-    GstStateChangeReturn ret = gst_element_set_state(GST_ELEMENT(impl->pipeline), GST_STATE_NULL);
-    if (ret == GST_STATE_CHANGE_FAILURE) {
-        std::cerr << "AudioEngine: Failed to set pipeline to NULL" << std::endl;
-        return false;
-    }
-    // Wait for the NULL state transition to complete
-    GstState state, pending;
-    ret = gst_element_get_state(GST_ELEMENT(impl->pipeline), &state, &pending, 2 * GST_SECOND);
-    if (ret == GST_STATE_CHANGE_FAILURE) {
-        std::cerr << "AudioEngine: Failed to reach NULL state" << std::endl;
-        return false;
-    }
-
-    // Check if generation changed (new load started)
-    if (gen != impl->load_generation) {
-        return false;
-    }
-
-    // Reset audio pad linked flag for new track
-    impl->audio_pad_linked = false;
-
-    // Set the file path on filesrc (filesrc expects a local path, not a URI).
-    g_object_set(impl->filesrc, "location", file_path.c_str(), nullptr);
-
-    // Move to PAUSED to preroll.
-    ret = gst_element_set_state(GST_ELEMENT(impl->pipeline), GST_STATE_PAUSED);
-    if (ret == GST_STATE_CHANGE_FAILURE) {
-        std::cerr << "AudioEngine: Failed to preroll track: " << file_path
-                  << std::endl;
-        return false;
-    }
-
-    // Wait for preroll to complete (or async)
-    ret = gst_element_get_state(GST_ELEMENT(impl->pipeline), &state, &pending, 5 * GST_SECOND);
-
-    // Check if generation changed while waiting
-    if (gen != impl->load_generation) {
-        return false;
-    }
-
-    switch (ret) {
-        case GST_STATE_CHANGE_SUCCESS:
-            // Preroll completed synchronously
-            break;
-        case GST_STATE_CHANGE_ASYNC:
-            // Still prerolling - will complete via ASYNC_DONE
-            break;
-        case GST_STATE_CHANGE_NO_PREROLL:
-            // Live source - treat as success
-            break;
-        case GST_STATE_CHANGE_FAILURE:
-        default:
-            std::cerr << "AudioEngine: Preroll failed for: " << file_path
-                      << std::endl;
-            return false;
-    }
-
-    // Verify we have a valid audio stream (audio pad was linked)
-    if (!impl->audio_pad_linked) {
-        // Wait a bit more for decodebin to process
-        ret = gst_element_get_state(GST_ELEMENT(impl->pipeline), &state, &pending, 2 * GST_SECOND);
-        if (!impl->audio_pad_linked) {
-            std::cerr << "AudioEngine: No audio stream found in: " << file_path
-                      << std::endl;
-            return false;
-        }
-    }
-
-    // Query duration to verify the track is playable
-    gint64 duration_ns = 0;
-    if (!gst_element_query_duration(GST_ELEMENT(impl->pipeline),
-                                    GST_FORMAT_TIME, &duration_ns) || duration_ns <= 0) {
-        std::cerr << "AudioEngine: Could not query duration for: " << file_path
-                  << std::endl;
-        return false;
-    }
-
-    StateCallback state_cb_copy;
-    {
-        std::lock_guard<std::mutex> lock(impl->callback_mutex);
-        impl->current_state = PlaybackState::Paused;
-        impl->last_loaded_file = file_path;  // Store for error recovery
-        state_cb_copy = impl->state_cb;
-    }
-    if (state_cb_copy) state_cb_copy(impl->current_state);
-
-    return true;
+    MediaSource source;
+    source.transport = MediaTransport::LocalFile;
+    source.uri = file_path;
+    LoadOptions options;
+    // load_generation will be assigned inside load_source()
+    return load_source(source, options);
 }
 
 uint64_t AudioEngine::load_source(const MediaSource& source,
@@ -1297,7 +1189,7 @@ bool AudioEngine::recover_from_error() {
     impl->position_timeout_id = g_timeout_add(33, Impl::position_timeout, this);
 
     // Load the track again
-    return load_track(file_to_reload);
+    return load_track(file_to_reload) != 0;
 }
 
 void AudioEngine::seek(double position_seconds) {

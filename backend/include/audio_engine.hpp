@@ -54,7 +54,9 @@ public:
     void shutdown();
 
     // Playback control
-    bool load_track(const std::string& file_path);
+    // [CHANGED] Now async: returns engine request ID (0 on failure).
+    // Completion reported via load-state callback. Does not block on GStreamer state waits.
+    uint64_t load_track(const std::string& file_path);
     // [NEW] Non-blocking source load. Returns the engine request ID
     // immediately; completion is reported via the load-state callback on the
     // main context. Never blocks the caller on GStreamer state waits.

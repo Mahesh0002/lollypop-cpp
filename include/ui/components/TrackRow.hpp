@@ -130,6 +130,7 @@ private:
     bool liked_ = false;
     gint64 last_like_press_time_ = 0;
     gint64 last_row_play_time_ = 0;
+    bool gesture_triggered_ = false;  // Guard against double-play from gesture + activate
     static std::unordered_set<TrackRow*> live_rows_;
     static void on_widget_destroyed(gpointer data);
 

@@ -25,7 +25,6 @@ Credentials come from environment variables:
 import hashlib
 import json
 import os
-import re
 import sqlite3
 import tempfile
 import threading
@@ -275,9 +274,11 @@ async def search_tracks(q: str = Query(..., min_length=1, description="Search te
             """
             SELECT t.id, t.file_sha256, t.title, t.artist, t.album,
                    t.album_artist, t.genre, t.track_no, t.disc_no, t.year,
-                   t.artwork_sha256, f.size, f.repository_path
+                   t.artwork_sha256, f.size, f.repository_path,
+                   fa.repository_path
             FROM tracks t
             JOIN files f ON f.sha256 = t.file_sha256
+            LEFT JOIN files fa ON fa.sha256 = t.artwork_sha256
             WHERE t.title LIKE ? OR t.artist LIKE ? OR t.album LIKE ?
             LIMIT 100
             """,
@@ -285,6 +286,7 @@ async def search_tracks(q: str = Query(..., min_length=1, description="Search te
         ).fetchall()
         results = []
         for row in rows:
+            artwork_repo_path = row[13]
             results.append(
                 {
                     "id": row[0],
@@ -299,7 +301,9 @@ async def search_tracks(q: str = Query(..., min_length=1, description="Search te
                     "year": row[9],
                     "artwork_sha256": row[10],
                     "artwork_url": (
-                        f"/artwork/{row[10]}.jpg" if row[10] else None
+                        f"/artwork/{artwork_repo_path[len('artwork/'):]}"
+                        if artwork_repo_path and artwork_repo_path.startswith("artwork/")
+                        else None
                     ),
                     "size": row[11],
                     "repository_path": row[12],
@@ -323,15 +327,18 @@ async def get_track(sha256: str):
             """
             SELECT t.id, t.file_sha256, t.title, t.artist, t.album,
                    t.album_artist, t.genre, t.track_no, t.disc_no, t.year,
-                   t.artwork_sha256, f.size, f.repository_path
+                   t.artwork_sha256, f.size, f.repository_path,
+                   fa.repository_path
             FROM tracks t
             JOIN files f ON f.sha256 = t.file_sha256
+            LEFT JOIN files fa ON fa.sha256 = t.artwork_sha256
             WHERE t.id = ? LIMIT 1
             """,
             (sha256,),
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="track not found")
+        artwork_repo_path = row[13]
         return {
             "id": row[0],
             "file_sha256": row[1],
@@ -345,7 +352,9 @@ async def get_track(sha256: str):
             "year": row[9],
             "artwork_sha256": row[10],
             "artwork_url": (
-                f"/artwork/{row[10]}.jpg" if row[10] else None
+                f"/artwork/{artwork_repo_path[len('artwork/'):]}"
+                if artwork_repo_path and artwork_repo_path.startswith("artwork/")
+                else None
             ),
             "size": row[11],
             "repository_path": row[12],
@@ -378,34 +387,16 @@ async def get_media(sha256: str):
     )
 
 
-@app.get("/artwork/{filename}")
-async def get_artwork(filename: str):
-    """Serve embedded cover art from the bucket (jpg, png, or webp)."""
-    match = re.fullmatch(r"([0-9a-fA-F]{64})(?:\.(jpg|jpeg|png|webp))?", filename)
-    if not match:
-        raise HTTPException(status_code=404, detail="artwork not found")
-    sha256 = match.group(1).lower()
-    requested_ext = (match.group(2) or "jpg").lower()
-    extensions = []
-    for ext in (requested_ext, "jpg", "png", "webp"):
-        if ext not in extensions:
-            extensions.append(ext)
-    content_types = {
-        "jpg": "image/jpeg",
-        "jpeg": "image/jpeg",
-        "png": "image/png",
-        "webp": "image/webp",
-    }
-    key = None
-    head = None
-    for ext in extensions:
-        candidate = f"artwork/{sha256}.{ext}"
-        candidate_head = s3_head_object(candidate)
-        if candidate_head is not None:
-            key = candidate
-            head = candidate_head
-            break
-    if key is None or head is None:
+@app.get("/artwork/{path:path}")
+async def get_artwork(path: str):
+    """Serve embedded cover art from the bucket.
+
+    The path is looked up directly as artwork/<path> in the bucket, so it works
+    regardless of whether the object was stored under a SHA-256 or a track UUID.
+    """
+    key = f"artwork/{path}"
+    head = s3_head_object(key)
+    if head is None:
         raise HTTPException(status_code=404, detail="artwork not found")
 
     def iter_file():
@@ -413,7 +404,14 @@ async def get_artwork(filename: str):
         for chunk in stream.iter_chunks(chunk_size=1024 * 1024):
             yield chunk
 
-    media_type = content_types.get(key.rsplit(".", 1)[-1], "application/octet-stream")
+    ext = key.rsplit(".", 1)[-1].lower() if "." in key else ""
+    content_types = {
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "png": "image/png",
+        "webp": "image/webp",
+    }
+    media_type = content_types.get(ext, "application/octet-stream")
     return StreamingResponse(
         iter_file(),
         media_type=media_type,
@@ -437,6 +435,7 @@ async def root():
             "search": "/search?q=...",
             "track": "/track/{sha256}",
             "media": "/media/{sha256}.flac",
+            "artwork": "/artwork/{path}",
         },
     }
 

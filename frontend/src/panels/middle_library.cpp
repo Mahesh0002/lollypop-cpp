@@ -12,6 +12,7 @@
 
 #include "panels/middle_library.hpp"
 #include "main_window.hpp"
+#include "controller.hpp"
 #include "ui/pages/AlbumsPage.hpp"
 #include "ui/pages/ArtistsPage.hpp"
 #include "ui/pages/PlaylistsPage.hpp"
@@ -313,7 +314,13 @@ void MiddleLibrary::ensure_page(const std::string& requested_id) {
 void MiddleLibrary::ensure_search_page() {
     if (pages_.find("search") != pages_.end()) return;
 
-    auto search_page = std::make_unique<SearchResultsPage>(main_window_, library_service_);
+    // Get backend controller for cloud library access
+    BackendController* backend = nullptr;
+    if (main_window_) {
+        backend = dynamic_cast<BackendController*>(main_window_->get_backend());
+    }
+
+    auto search_page = std::make_unique<SearchResultsPage>(main_window_, library_service_, backend);
     GtkWidget* sw = search_page->get_widget();
     safe_stack_add_named(GTK_STACK(stack_), sw, "search");
     pages_["search"] = std::move(search_page);
@@ -343,14 +350,13 @@ void MiddleLibrary::navigate_to_page(const std::string& requested_id,
 
     if (add_to_history && active_page_id_ != page_id) {
         // Truncate forward history and record the full entry (page, params,
-        // scroll offset). The current scroll is captured as zero here; it is
-        // saved before Back/Forward moves away from a page.
+        // scroll offset). Save current scroll position for proper restoration.
         history_.resize(history_index_ + 1);
-        history_.push_back(HistoryEntry{page_id, param, 0.0});
+        history_.push_back(HistoryEntry{page_id, param, current_scroll()});
         history_index_ = history_.size() - 1;
     } else if (!add_to_history) {
         history_.clear();
-        history_.push_back(HistoryEntry{page_id, param, 0.0});
+        history_.push_back(HistoryEntry{page_id, param, current_scroll()});
         history_index_ = 0;
     } else {
         // Same page, different params (e.g. search query changed, another
@@ -364,6 +370,19 @@ void MiddleLibrary::navigate_to_page(const std::string& requested_id,
     update_palette_for_active_page();
 
     if (page_change_cb_) page_change_cb_(page_id);
+
+    // Trigger search or cloud library load for the search page.
+    if (page_id == "search") {
+        if (auto it = pages_.find("search"); it != pages_.end()) {
+            if (auto* search = dynamic_cast<SearchResultsPage*>(it->second.get())) {
+                if (!param.empty()) {
+                    search->search(param);
+                } else {
+                    search->load_cloud_library();
+                }
+            }
+        }
+    }
 
     // Top-level navigation starts at the top; history restores its own
     // offset through apply_history_entry().
@@ -426,7 +445,9 @@ void MiddleLibrary::apply_history_entry(const HistoryEntry& entry,
     } else if (entry.page_id == "search") {
         if (auto* search = dynamic_cast<SearchResultsPage*>(it->second.get())) {
             if (!entry.param.empty()) {
-                search->search(entry.param, ++search_generation_);
+                search->search(entry.param);
+            } else {
+                search->load_cloud_library();
             }
         }
     }

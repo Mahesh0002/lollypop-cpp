@@ -36,22 +36,16 @@ std::optional<CacheChunk> RemoteMediaRamCache::get(
         return std::nullopt;
     }
 
-    // Refresh LRU: move to back of lru_order_.
+    // O(1) LRU update: move to front (MRU)
     auto& entry = it->second;
     entry.access_ms = now_ms();
-
-    auto pos_it = lru_index_.find(key);
-    if (pos_it != lru_index_.end()) {
-        size_t pos = pos_it->second;
-        std::string moved = std::move(lru_order_[pos]);
-        lru_order_.erase(lru_order_.begin() +
-                         static_cast<std::ptrdiff_t>(pos));
-        // Rebuild indices after erase (O(n), acceptable for bounded cache).
-        lru_index_.clear();
-        for (size_t i = 0; i < lru_order_.size(); ++i)
-            lru_index_[lru_order_[i]] = i;
-        lru_order_.push_back(std::move(moved));
-        lru_index_[lru_order_.back()] = lru_order_.size() - 1;
+    auto lit = lru_index_.find(key);
+    if (lit != lru_index_.end()) {
+        lru_order_.splice(lru_order_.begin(), lru_order_, lit->second);
+        lit->second = lru_order_.begin();
+    } else {
+        lru_order_.push_front(key);
+        lru_index_[key] = lru_order_.begin();
     }
 
     hits_.fetch_add(1, std::memory_order_relaxed);
@@ -94,6 +88,15 @@ bool RemoteMediaRamCache::put(const std::string& content_id,
             bytes_used_.fetch_add(delta, std::memory_order_relaxed);
             evict_to_fit(bytes_used_.load());
         }
+        // Update LRU position
+        auto lit = lru_index_.find(key);
+        if (lit != lru_index_.end()) {
+            lru_order_.splice(lru_order_.begin(), lru_order_, lit->second);
+            lit->second = lru_order_.begin();
+        } else {
+            lru_order_.push_front(key);
+            lru_index_[key] = lru_order_.begin();
+        }
         return true;
     }
 
@@ -108,39 +111,36 @@ bool RemoteMediaRamCache::put(const std::string& content_id,
     entry.access_ms = now_ms();
 
     chunks_.emplace(key, std::move(entry));
-    lru_order_.push_back(key);
-    lru_index_[key] = lru_order_.size() - 1;
+    lru_order_.push_front(key);
+    lru_index_[key] = lru_order_.begin();
     bytes_used_.fetch_add(total_needed, std::memory_order_relaxed);
 
     return true;
 }
 
 void RemoteMediaRamCache::evict_to_fit(uint64_t needed_bytes) {
-    // Evict from LRU front until needed_bytes fits within the limit.
+    // Evict from LRU back (least recently used) until we fit.
     while (bytes_used_.load() + needed_bytes > limit_bytes_ &&
            !chunks_.empty()) {
-        // LRU front = least recently used.
-        const std::string& victim_key = lru_order_.front();
-        auto vit = chunks_.find(victim_key);
-        if (vit == chunks_.end()) {
-            // Should not happen; defensive.
-            lru_order_.erase(lru_order_.begin());
-            lru_index_.clear();
-            for (size_t i = 0; i < lru_order_.size(); ++i)
-                lru_index_[lru_order_[i]] = i;
-            continue;
-        }
-        uint64_t freed = vit->second.chunk.size_bytes +
-                         kMetadataOverheadPerChunk;
-        chunks_.erase(vit);
-        lru_order_.erase(lru_order_.begin());
-        lru_index_.clear();
-        for (size_t i = 0; i < lru_order_.size(); ++i)
-            lru_index_[lru_order_[i]] = i;
-        bytes_used_.fetch_sub(freed, std::memory_order_relaxed);
-        evictions_.fetch_add(1, std::memory_order_relaxed);
-        evicted_bytes_.fetch_add(freed, std::memory_order_relaxed);
+        evict_lru_locked();
     }
+}
+
+void RemoteMediaRamCache::evict_lru_locked() {
+    if (lru_order_.empty()) return;
+    std::string victim_key = lru_order_.back();
+    lru_order_.pop_back();
+    lru_index_.erase(victim_key);
+
+    auto vit = chunks_.find(victim_key);
+    if (vit == chunks_.end()) return; // Should not happen; defensive.
+
+    uint64_t freed = vit->second.chunk.size_bytes +
+                     kMetadataOverheadPerChunk;
+    chunks_.erase(vit);
+    bytes_used_.fetch_sub(freed, std::memory_order_relaxed);
+    evictions_.fetch_add(1, std::memory_order_relaxed);
+    evicted_bytes_.fetch_add(freed, std::memory_order_relaxed);
 }
 
 void RemoteMediaRamCache::evict_content(const std::string& content_id) {
@@ -157,15 +157,11 @@ void RemoteMediaRamCache::evict_content(const std::string& content_id) {
         uint64_t freed = vit->second.chunk.size_bytes +
                          kMetadataOverheadPerChunk;
         chunks_.erase(vit);
-        auto pit = lru_index_.find(key);
-        if (pit != lru_index_.end()) {
-            size_t pos = pit->second;
-            lru_order_.erase(lru_order_.begin() +
-                             static_cast<std::ptrdiff_t>(pos));
+        auto lit = lru_index_.find(key);
+        if (lit != lru_index_.end()) {
+            lru_order_.erase(lit->second);
+            lru_index_.erase(lit);
         }
-        lru_index_.clear();
-        for (size_t i = 0; i < lru_order_.size(); ++i)
-            lru_index_[lru_order_[i]] = i;
         bytes_used_.fetch_sub(freed, std::memory_order_relaxed);
         evictions_.fetch_add(1, std::memory_order_relaxed);
         evicted_bytes_.fetch_add(freed, std::memory_order_relaxed);

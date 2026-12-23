@@ -42,6 +42,32 @@ void QueueManager::set_queue(const std::vector<std::string>& track_ids, size_t s
     shuffle_pos_ = 0;
 }
 
+void QueueManager::set_queue_with_ids(const std::vector<std::string>& track_ids,
+                                       const std::vector<std::string>& entry_ids,
+                                       size_t start_index) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    queue_.clear();
+    size_t n = std::min(track_ids.size(), entry_ids.size());
+    for (size_t i = 0; i < n; ++i) {
+        if (track_ids[i].empty()) continue;
+        std::string eid = entry_ids[i].empty() ? generate_entry_id() : entry_ids[i];
+        queue_.push_back(QueueEntry{std::move(eid), track_ids[i]});
+    }
+    // If more track_ids than entry_ids, generate fresh IDs for the rest
+    for (size_t i = n; i < track_ids.size(); ++i) {
+        if (track_ids[i].empty()) continue;
+        queue_.push_back(QueueEntry{generate_entry_id(), track_ids[i]});
+    }
+    play_next_.clear();
+    if (queue_.empty()) {
+        current_index_ = 0;
+    } else {
+        current_index_ = std::min(start_index, queue_.size() - 1);
+    }
+    shuffle_dirty_ = true;
+    shuffle_pos_ = 0;
+}
+
 void QueueManager::set_queue_entries(std::vector<QueueEntry> entries, size_t start_index) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto& entry : entries) {
@@ -75,7 +101,7 @@ std::string QueueManager::enqueue(const std::string& track_id, bool next) {
     QueueEntry entry{entry_id, track_id};
 
     if (next) {
-        play_next_.push_back(std::move(entry));
+        play_next_.emplace_back(entry_id, track_id);
     } else {
         queue_.push_back(std::move(entry));
     }
@@ -120,7 +146,17 @@ bool QueueManager::remove_entry(const std::string& entry_id) {
     const auto it =
         std::find_if(queue_.begin(), queue_.end(),
                      [&entry_id](const QueueEntry& e) { return e.entry_id == entry_id; });
-    if (it == queue_.end()) return false;
+    if (it == queue_.end()) {
+        // Also check play_next_ FIFO
+        auto pit = std::find_if(play_next_.begin(), play_next_.end(),
+                                [&entry_id](const auto& p) { return p.first == entry_id; });
+        if (pit != play_next_.end()) {
+            play_next_.erase(pit);
+            shuffle_dirty_ = true;
+            return true;
+        }
+        return false;
+    }
 
     const size_t index = static_cast<size_t>(std::distance(queue_.begin(), it));
     queue_.erase(it);
@@ -210,11 +246,11 @@ std::optional<size_t> QueueManager::next_index() {
     // Drain the "play next" FIFO first: insert at current_index_ + 1, then
     // advance the cursor onto it.
     if (!play_next_.empty()) {
-        QueueEntry next_entry = std::move(play_next_.front());
+        auto [next_entry_id, next_track_id] = play_next_.front();
         play_next_.pop_front();
         const size_t insert_at = std::min(current_index_ + 1, queue_.size());
         queue_.insert(queue_.begin() + static_cast<std::ptrdiff_t>(insert_at),
-                      std::move(next_entry));
+                      QueueEntry{std::move(next_entry_id), std::move(next_track_id)});
         shuffle_dirty_ = true;
         current_index_ = insert_at;
         return current_index_;

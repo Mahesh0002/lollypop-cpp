@@ -7,8 +7,25 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <mutex>
 namespace lollypop {
+struct RemoteMediaTransportShareState {
+    CURLSH* share = nullptr;
+    std::mutex mutex;
+};
 namespace {
+void share_lock_cb(CURL*, curl_lock_data, curl_lock_access, void* userptr) {
+    static_cast<RemoteMediaTransportShareState*>(userptr)->mutex.lock();
+}
+void share_unlock_cb(CURL*, curl_lock_data, void* userptr) {
+    static_cast<RemoteMediaTransportShareState*>(userptr)->mutex.unlock();
+}
+void apply_shared_state(CURL* curl, CURLSH* share) {
+    if (share) curl_easy_setopt(curl, CURLOPT_SHARE, share);
+    // Keep resolved CDN addresses cached across chunk range requests instead
+    // of paying a fresh DNS lookup for every chunk.
+    curl_easy_setopt(curl, CURLOPT_DNS_CACHE_TIMEOUT, 300L);
+}
 std::string lower_str(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -112,7 +129,24 @@ RemoteError classify_http(int http_status, int64_t retry_after_seconds) {
     return RemoteError::make(C::Internal, "http error", http_status);
 }
 RemoteMediaTransport::RemoteMediaTransport(std::vector<std::string> host_allowlist)
-    : allowlist_(std::move(host_allowlist)) {}
+    : allowlist_(std::move(host_allowlist)),
+      share_(std::make_unique<RemoteMediaTransportShareState>()) {
+    share_->share = curl_share_init();
+    if (share_->share) {
+        curl_share_setopt(share_->share, CURLSHOPT_USERDATA, share_.get());
+        curl_share_setopt(share_->share, CURLSHOPT_LOCKFUNC, share_lock_cb);
+        curl_share_setopt(share_->share, CURLSHOPT_UNLOCKFUNC, share_unlock_cb);
+        curl_share_setopt(share_->share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
+        curl_share_setopt(share_->share, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
+        curl_share_setopt(share_->share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+    }
+}
+RemoteMediaTransport::~RemoteMediaTransport() {
+    if (share_ && share_->share) {
+        curl_share_cleanup(share_->share);
+        share_->share = nullptr;
+    }
+}
 namespace {
 struct PerformOutcome {
     CURLcode rc = CURLE_OK;
@@ -124,10 +158,12 @@ PerformOutcome perform_once(const std::string& url, const std::optional<std::str
                             bool send_body_to_null, FILE* out_file,
                             const CancellationToken& cancel,
                             const RemoteMediaTransport::ProgressCallback& progress,
-                            const std::string& range_header = {}) {
+                            const std::string& range_header,
+                            CURLSH* share) {
     PerformOutcome out;
     CURL* curl = curl_easy_init();
     if (!curl) { out.rc = CURLE_FAILED_INIT; return out; }
+    apply_shared_state(curl, share);
     CurlCtx ctx{&cancel, progress, 0};
     std::string auth_header;
     struct curl_slist* hdrs = nullptr;
@@ -173,7 +209,8 @@ Result<HttpResult> follow_manually(RemoteMediaTransport* self, const std::string
                                    bool header_only, const std::string& dest_path,
                                    const CancellationToken& cancel,
                                    RemoteMediaTransport::ProgressCallback progress,
-                                   const std::string& range_header = {}) {
+                                   const std::string& range_header,
+                                   CURLSH* share) {
     std::string url = initial_url;
     std::optional<std::string> current_token = token;
     HttpResult result;
@@ -188,7 +225,8 @@ Result<HttpResult> follow_manually(RemoteMediaTransport* self, const std::string
             cleanup();
             return Result<HttpResult>::fail(RemoteErrorCode::Cancelled, "cancelled");
         }
-        PerformOutcome o = perform_once(url, current_token, header_only, file, cancel, progress, range_header);
+        PerformOutcome o = perform_once(url, current_token, header_only, file, cancel, progress,
+                                        range_header, share);
         result.headers = o.headers;
         result.http_status = static_cast<int>(o.code);
         result.final_url = o.effective_url.empty() ? url : o.effective_url;
@@ -242,7 +280,8 @@ Result<HttpResult> follow_manually(RemoteMediaTransport* self, const std::string
 Result<HttpResult> RemoteMediaTransport::resolve_url(const std::string& initial_url,
                                                      const std::optional<std::string>& token,
                                                      const CancellationToken& cancel) {
-    return follow_manually(this, initial_url, token, true, {}, cancel, {});
+    return follow_manually(this, initial_url, token, true, {}, cancel, {}, {},
+                           share_ ? share_->share : nullptr);
 }
 Result<HttpResult> RemoteMediaTransport::download_to_file(const std::string& initial_url,
                                                           const std::optional<std::string>& token,
@@ -250,7 +289,8 @@ Result<HttpResult> RemoteMediaTransport::download_to_file(const std::string& ini
                                                           const CancellationToken& cancel,
                                                           ProgressCallback progress) {
     auto res = follow_manually(this, initial_url, token, false, destination_path, cancel,
-                               std::move(progress));
+                               std::move(progress), {},
+                               share_ ? share_->share : nullptr);
     if (!res) return res;
     int code = res.value->http_status;
     if (code < 200 || code >= 300) {
@@ -285,6 +325,7 @@ Result<std::vector<uint8_t>> RemoteMediaTransport::download_range(
             return Result<std::vector<uint8_t>>::fail(
                 RemoteErrorCode::Internal, "curl init failed");
         }
+        apply_shared_state(curl, share_ ? share_->share : nullptr);
         CurlCtx ctx{&cancel, {}, 0};
         struct curl_slist* hdrs = nullptr;
         if (current_token && !current_token->empty()) {
@@ -393,7 +434,8 @@ Result<RangeProbeResult> RemoteMediaTransport::probe_range(const std::string& ur
                                                            uint64_t start, uint64_t end,
                                                            const CancellationToken& cancel) {
     std::string range_header = std::to_string(start) + "-" + std::to_string(end);
-    auto res = follow_manually(this, url, token, true, {}, cancel, {}, range_header);
+    auto res = follow_manually(this, url, token, true, {}, cancel, {}, range_header,
+                               share_ ? share_->share : nullptr);
     if (!res) return Result<RangeProbeResult>::fail(res.error);
     RangeProbeResult probe;
     probe.http_status = res.value->http_status;

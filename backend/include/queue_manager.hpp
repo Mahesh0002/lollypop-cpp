@@ -51,6 +51,11 @@ public:
     // Queue manipulation
     // Replaces the queue with track IDs, generating fresh entry IDs.
     void set_queue(const std::vector<std::string>& track_ids, size_t start_index = 0);
+    // Replaces the queue with track IDs + explicit entry IDs (for persistence restore).
+    // Entry IDs are preserved; empty ones get fresh IDs generated.
+    void set_queue_with_ids(const std::vector<std::string>& track_ids,
+                            const std::vector<std::string>& entry_ids,
+                            size_t start_index = 0);
     // Replaces the queue with explicit entries (used when restoring a saved
     // queue that already carries entry IDs). Entries with an empty entry_id
     // get a fresh one generated.
@@ -77,7 +82,7 @@ public:
 
     // Accessors
     const std::deque<QueueEntry>& entries() const { return queue_; }
-    const std::deque<QueueEntry>& play_next_entries() const { return play_next_; }
+    const std::deque<std::pair<std::string, std::string>>& play_next_entries() const { return play_next_; }
     std::string track_id_at(size_t index) const;
     std::string entry_id_at(size_t index) const;
     // Position of the occurrence with the given entry_id, or npos.
@@ -108,9 +113,9 @@ public:
 private:
     mutable std::mutex mutex_;
 
-    std::deque<QueueEntry> queue_;       // main playback queue
-    std::deque<QueueEntry> play_next_;   // "play next" FIFO (ahead of queue_)
-    size_t current_index_ = 0;           // cursor into queue_
+    std::deque<QueueEntry> queue_;            // main playback queue
+    std::deque<std::pair<std::string, std::string>> play_next_;  // "play next" FIFO (entry_id, track_id)
+    size_t current_index_ = 0;                // cursor into queue_
 
     bool shuffle_ = false;
     RepeatMode repeat_mode_ = RepeatMode::None;

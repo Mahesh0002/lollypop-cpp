@@ -47,6 +47,10 @@ public:
     Result<ResolveResult> resolve_metadata(const ResolveRequest& request) const;
     Result<ResolveResult> resolve_stream_url(ResolveResult result,
                                              const CancellationToken& cancel) const;
+    // Single entry point: metadata + optional stream URL resolution.
+    // Returns fully resolved playable source (local file, cached, or remote URL).
+    Result<ResolveResult> resolve_full(const ResolveRequest& request,
+                                       const CancellationToken& cancel) const;
     static std::string repository_path_for_sha256(const std::string& sha256);
 private:
     StorageManager* storage_ = nullptr;

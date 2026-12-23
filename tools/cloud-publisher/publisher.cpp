@@ -486,7 +486,7 @@ int main(int argc, char** argv) {
                         out.write(reinterpret_cast<const char*>(data.data()),
                                   static_cast<std::streamsize>(data.size()));
                         out.close();
-                        ct.artwork_object_key = "artwork/" + *id + ext;
+                        ct.artwork_object_key = "artwork/" + ct.artwork_sha256 + ext;
                         ct.artwork_size = static_cast<uint64_t>(data.size());
                         artwork_tmp_files[*id] = art_tmp;
                     } else {

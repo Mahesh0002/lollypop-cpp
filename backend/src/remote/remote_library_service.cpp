@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <utility>
 #include <vector>
 namespace lollypop {
@@ -199,24 +200,34 @@ bool read_aws_profile_keypair(std::string& access_key_id, std::string& secret) {
 }  // namespace
 
 void RemoteLibraryService::bootstrap_memory_credentials() {
-    if (!auth_ || auth_->has_keypair() || auth_->has_token()) return;
+    if (!auth_ || auth_->has_keypair() || auth_->has_token()) {
+        std::cerr << "[bootstrap_memory_credentials] Already has keypair or token, skipping" << std::endl;
+        return;
+    }
+    std::cerr << "[bootstrap_memory_credentials] No credentials yet, trying env vars..." << std::endl;
     const char* env_id = std::getenv("LOLLYPOP_HF_ACCESS_KEY_ID");
     const char* env_secret = std::getenv("LOLLYPOP_HF_SECRET_ACCESS_KEY");
     if (env_id && env_secret && *env_id && *env_secret) {
+        std::cerr << "[bootstrap_memory_credentials] Found env vars, setting memory token" << std::endl;
         auth_->set_memory_token(std::string(env_id) + "\n" + env_secret);
         return;
     }
+    std::cerr << "[bootstrap_memory_credentials] No env vars, trying AWS profile..." << std::endl;
     std::string akid, secret;
     if (read_aws_profile_keypair(akid, secret)) {
+        std::cerr << "[bootstrap_memory_credentials] Found AWS profile credentials, setting memory token" << std::endl;
         auth_->set_memory_token(akid + "\n" + secret);
+    } else {
+        std::cerr << "[bootstrap_memory_credentials] No AWS profile credentials found" << std::endl;
     }
 }
 
-std::vector<Track> RemoteLibraryService::search_tracks(const std::string& query) {
+std::vector<Track> RemoteLibraryService::search_tracks(const std::string& query,
+                                                      const CancellationToken& cancel) {
     std::vector<Track> out;
     if (!catalogue_ || query.empty()) return out;
-    CancellationToken cancel;  // search path is not externally cancellable
     for (const auto& info : catalogue_->search_tracks(query)) {
+        if (cancel.cancelled()) break;
         auto dto = remote_track_to_track(info);
         Track track = dto ? *dto : Track{};
         track.id = "remote:" + info.id;
@@ -285,11 +296,12 @@ std::string RemoteLibraryService::prefetch_artwork(
     return {};
 }
 
-std::vector<Track> RemoteLibraryService::get_all_remote_tracks(int limit) {
+std::vector<Track> RemoteLibraryService::get_all_remote_tracks(
+    int limit, bool prefetch_art, const CancellationToken& cancel) {
     std::vector<Track> out;
     if (!catalogue_) return out;
-    CancellationToken cancel;
     for (const auto& info : catalogue_->get_all_tracks(limit)) {
+        if (cancel.cancelled()) break;
         auto dto = remote_track_to_track(info);
         Track track = dto ? *dto : Track{};
         track.id = "remote:" + info.id;
@@ -304,8 +316,14 @@ std::vector<Track> RemoteLibraryService::get_all_remote_tracks(int limit) {
         track.artwork_path.clear();
         if (auto f = catalogue_->get_file(info.file_sha256); f && f->duration_ms > 0)
             track.duration = static_cast<int>(f->duration_ms / 1000);
-        if (!info.artwork_sha256.empty())
-            track.artwork_path = prefetch_artwork(info, cancel);
+        if (!info.artwork_sha256.empty()) {
+            if (prefetch_art) {
+                track.artwork_path = prefetch_artwork(info, cancel);
+            } else if (cache_) {
+                if (auto cached = cache_->cached_path(info.artwork_sha256))
+                    track.artwork_path = *cached;
+            }
+        }
         out.push_back(track);
     }
     return out;

@@ -14,7 +14,9 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "ui/components/LibraryPage.hpp"
@@ -25,10 +27,13 @@
 namespace lollypop {
 
 class MainWindow;
+class BackendController;
 
 class SearchResultsPage : public LibraryPage {
 public:
-    SearchResultsPage(MainWindow* main_window, ILibraryService* library_service);
+    SearchResultsPage(MainWindow* main_window,
+                      ILibraryService* library_service,
+                      BackendController* backend_controller);
     ~SearchResultsPage();
 
     SearchResultsPage(const SearchResultsPage&) = delete;
@@ -38,9 +43,11 @@ public:
     void refresh() override;
     std::string get_page_id() const override { return "search"; }
 
-    void search(const std::string& query, uint64_t generation);
+    void search(const std::string& query);
     // Called by MiddleLibrary when the shared scroller moves.
     void handle_scroll(GtkAdjustment* adjustment);
+    // Load cloud library content (shown when search query is empty).
+    void load_cloud_library();
 
 private:
     enum class SearchScope { All, Songs, Albums, Artists };
@@ -70,6 +77,7 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> query_label_;
     std::unique_ptr<GtkWidget, WidgetDeleter> upload_button_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_state_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> empty_title_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_desc_;
 
     // Scope filter chips (All / Songs / Albums / Artists).
@@ -98,6 +106,7 @@ private:
 
     MainWindow* main_window_;
     ILibraryService* library_service_;
+    BackendController* backend_controller_ = nullptr;
     std::vector<std::unique_ptr<TrackRow>> track_rows_;
     std::vector<std::string> result_track_ids_;
     std::string current_query_;
@@ -118,6 +127,12 @@ private:
     // callbacks test the token before touching the page.
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     guint idle_source_id_ = 0;
+
+    // Cloud library browse: owned joinable worker (never detached).
+    std::mutex cloud_worker_mutex_;
+    std::thread cloud_worker_;
+    std::atomic<uint64_t> cloud_job_{0};
+    bool cloud_browse_mode_ = false;
 
     void setup_ui();
     void setup_search_header();
@@ -161,6 +176,11 @@ private:
         std::string& out, std::string& err, int& exit_code,
         const std::function<void(const std::string&)>& on_output = {});
     void append_upload_log(const std::string& text);
+
+    // Cloud library browsing (shown when search query is empty).
+    void apply_cloud_library_results(uint64_t generation,
+                                     std::vector<Track>&& tracks);
+    void show_cloud_empty_state(const std::string& message);
 };
 
 } // namespace lollypop

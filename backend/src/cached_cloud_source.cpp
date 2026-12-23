@@ -29,9 +29,23 @@ CachedCloudSource::CachedCloudSource(std::string content_id,
       chunk_size_(chunk_size),
       ram_cache_(ram_cache),
       disk_cache_(disk_cache),
-      transport_(transport) {}
+      transport_(transport),
+      prefetch_(std::make_unique<PrefetchState>()) {
+    prefetch_->worker = std::thread(&CachedCloudSource::prefetch_loop, this);
+}
 
-CachedCloudSource::~CachedCloudSource() = default;
+CachedCloudSource::~CachedCloudSource() {
+    if (prefetch_) {
+        {
+            std::lock_guard<std::mutex> lock(prefetch_->mutex);
+            prefetch_->stop = true;
+        }
+        prefetch_->cv.notify_one();
+        if (prefetch_->worker.joinable()) {
+            prefetch_->worker.join();
+        }
+    }
+}
 
 uint64_t CachedCloudSource::chunk_index_for(uint64_t offset) const {
     if (chunk_size_ == 0) return 0;
@@ -230,6 +244,90 @@ ReadResult CachedCloudSource::read_at(
         result.eof = (read_so_far < to_read);
     }
     return result;
+}
+
+void CachedCloudSource::prefetch_next_chunks(uint64_t current_offset, int num_chunks) {
+    if (!prefetch_ || !transport_ || stream_url_.empty()) return;
+    size_t start_index = chunk_index_for(current_offset);
+    {
+        std::lock_guard<std::mutex> lock(prefetch_->mutex);
+        // Mark upcoming chunks as interesting (will be fetched if not already cached)
+        for (int i = 1; i <= num_chunks; ++i) {
+            size_t idx = start_index + i;
+            // Skip if already completed or in flight
+            if (prefetch_->completed.count(idx) || prefetch_->in_flight.count(idx)) continue;
+            // Check if already in RAM or disk cache
+            if (ram_cache_ && ram_cache_->get(content_id_, idx).has_value()) {
+                prefetch_->completed.insert(idx);
+                continue;
+            }
+            if (disk_cache_ && disk_cache_->is_cached(content_id_)) {
+                prefetch_->completed.insert(idx);
+                continue;
+            }
+        }
+    }
+    prefetch_->cv.notify_one();
+}
+
+bool CachedCloudSource::try_acquire_chunk(size_t chunk_index) {
+    std::lock_guard<std::mutex> lock(prefetch_->mutex);
+    if (prefetch_->in_flight.count(chunk_index) || prefetch_->completed.count(chunk_index)) {
+        return false;
+    }
+    prefetch_->in_flight.insert(chunk_index);
+    return true;
+}
+
+void CachedCloudSource::release_chunk(size_t chunk_index) {
+    std::lock_guard<std::mutex> lock(prefetch_->mutex);
+    prefetch_->in_flight.erase(chunk_index);
+    prefetch_->completed.insert(chunk_index);
+    prefetch_->cv.notify_one();
+}
+
+void CachedCloudSource::prefetch_loop() {
+    CancellationToken cancel;  // lifetime tied to this source
+    while (true) {
+        std::vector<size_t> to_fetch;
+        {
+            std::unique_lock<std::mutex> lock(prefetch_->mutex);
+            if (prefetch_->stop) break;
+            // Collect chunks that are in_flight but not yet completed
+            // (we only fetch what was marked via prefetch_next_chunks)
+            for (size_t idx : prefetch_->in_flight) {
+                if (!prefetch_->completed.count(idx)) {
+                    to_fetch.push_back(idx);
+                }
+            }
+            if (to_fetch.empty()) {
+                prefetch_->cv.wait_for(lock, std::chrono::milliseconds(200),
+                                       [this] { return prefetch_->stop; });
+                if (prefetch_->stop) break;
+                continue;
+            }
+        }
+
+        // Fetch chunks outside the lock
+        for (size_t idx : to_fetch) {
+            if (cancel.cancelled()) break;
+
+            std::vector<uint8_t> chunk_data;
+            bool eof = false;
+            if (fetch_chunk_from_cloud(idx, chunk_data, cancel, eof)) {
+                store_chunk_in_ram(idx, chunk_data);
+                release_chunk(idx);
+            } else if (eof) {
+                // Mark as completed so we don't retry
+                release_chunk(idx);
+                break;
+            } else {
+                // On error, release so it can be retried later
+                std::lock_guard<std::mutex> lock(prefetch_->mutex);
+                prefetch_->in_flight.erase(idx);
+            }
+        }
+    }
 }
 
 } // namespace lollypop

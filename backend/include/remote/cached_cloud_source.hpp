@@ -14,10 +14,15 @@
 
 #pragma once
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace lollypop {
@@ -67,7 +72,21 @@ public:
     // Where a given byte offset would be served from (without fetching).
     ChunkSource source_at(uint64_t offset) const;
 
+    // Trigger best-effort prefetch of next N chunks from current read position.
+    // Non-blocking; safe to call from streaming thread. Uses single-flight
+    // protection to avoid duplicate downloads.
+    void prefetch_next_chunks(uint64_t current_offset, int num_chunks = 4);
+
 private:
+    struct PrefetchState {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::unordered_set<size_t> in_flight;      // chunk indices being fetched
+        std::unordered_set<size_t> completed;      // chunk indices already cached
+        bool stop = false;
+        std::thread worker;
+    };
+
     uint64_t chunk_index_for(uint64_t offset) const;
     uint64_t chunk_offset_for(uint64_t chunk_index) const;
     uint64_t chunk_start_byte(size_t chunk_index) const;
@@ -83,6 +102,10 @@ private:
     bool store_chunk_in_ram(size_t chunk_index,
                             const std::vector<uint8_t>& data);
 
+    void prefetch_loop();
+    bool try_acquire_chunk(size_t chunk_index);
+    void release_chunk(size_t chunk_index);
+
     std::string content_id_;
     std::string stream_url_;
     uint64_t total_size_;
@@ -91,6 +114,8 @@ private:
     RemoteMediaRamCache* ram_cache_ = nullptr;
     RemoteMediaCache* disk_cache_ = nullptr;
     RemoteMediaTransport* transport_ = nullptr;
+
+    std::unique_ptr<PrefetchState> prefetch_;
 };
 
 } // namespace lollypop

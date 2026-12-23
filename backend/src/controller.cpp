@@ -331,9 +331,24 @@ bool BackendController::initialize() {
         // Bounded 200 MiB RAM stream cache.
         remote_ram_cache_ = std::make_unique<RemoteMediaRamCache>();
 
-        // HTTP transport with host allowlist populated from settings/catalogue.
+        // HTTP transport must allow the repository endpoint and its CDN
+        // redirect hosts (HF bucket URLs 302 to *.hf.co CDN). An empty
+        // allowlist rejects every redirect, so range streaming fails even
+        // though whole-file downloads (which use the repository client's own
+        // transport) succeed.
+        std::vector<std::string> stream_allowlist;
+        if (remote_service_) {
+            if (remote_service_->settings().backend == RepositoryBackend::Bucket) {
+                stream_allowlist = S3BucketRepositoryClient::default_host_allowlist();
+            } else {
+                stream_allowlist = HuggingFaceRepositoryClient::default_host_allowlist();
+            }
+        }
+        if (stream_allowlist.empty()) {
+            stream_allowlist = S3BucketRepositoryClient::default_host_allowlist();
+        }
         remote_transport_ = std::make_unique<RemoteMediaTransport>(
-            std::vector<std::string>{});
+            std::move(stream_allowlist));
 
         // Inject into the audio engine so cached-source playback works.
         audio_engine_->set_transport(remote_transport_.get());
@@ -1092,15 +1107,21 @@ void BackendController::on_audio_load_state(uint64_t request_id, LoadState state
     }
 }
 
-bool BackendController::start_remote_queue_entry(const std::string& remote_track_id,
-                                                 uint64_t generation) {
+RemoteStartResult BackendController::start_remote_queue_entry(const std::string& remote_track_id,
+                                                              uint64_t generation) {
+    if (remote_track_id.empty() || !remote_service_) {
+        return RemoteStartResult::Failed;
+    }
+    if (generation != load_request_generation_.load()) {
+        return RemoteStartResult::Failed;
+    }
+
     stats_recorded_for_request_ = false;
     history_recorded_for_request_ = false;
-    if (!remote_service_) {
-        std::cerr << "BackendController: remote subsystem unavailable" << std::endl;
-        current_track_ = Track{};
-        return false;
-    }
+
+    current_remote_track_id_ = remote_track_id;
+    release_current_remote_pin();
+
     auto* catalogue = remote_service_->catalogue();
     auto* resolver = remote_service_->resolver();
     auto& meta = remote_meta_for(remote_track_id);
@@ -1154,13 +1175,11 @@ bool BackendController::start_remote_queue_entry(const std::string& remote_track
         } else {
             current_track_ = Track{};
         }
-        // Preserve the remote identity even on failure so the UI shows it as
-        // a cloud track rather than a nameless local one.
         if (current_track_.id.empty()) current_track_.id = "remote:" + effective_id;
         current_remote_track_id_ = effective_id;
         duration_ = current_track_.duration;
         set_buffering(false);
-        return false;
+        return RemoteStartResult::Failed;
     }
 
     ResolveResult result = resolved.value.value();
@@ -1179,8 +1198,6 @@ bool BackendController::start_remote_queue_entry(const std::string& remote_track
     if (current_track_.album.empty()) current_track_.album = result.display_album;
     if (result.duration_seconds > 0)
         current_track_.duration = static_cast<int>(result.duration_seconds);
-    // Prefetch cloud artwork so the Now Playing view shows the cover while
-    // the audio stream resolves lazily in the background.
     if (info && remote_service_ && !info->artwork_sha256.empty()) {
         CancellationToken cancel;
         current_track_.artwork_path =
@@ -1189,8 +1206,6 @@ bool BackendController::start_remote_queue_entry(const std::string& remote_track
     if (result.origin == MediaOrigin::Local) current_track_.file_path = request.local_file_path;
     if (result.origin == MediaOrigin::RemoteCache) current_track_.file_path = result.source.uri;
     if (result.origin == MediaOrigin::Remote) current_track_.file_path.clear();
-    // Namespace the track id so UI origin checks ("remote:" prefix) and
-    // lookups recognize cloud tracks instead of treating them as local.
     if (result.origin == MediaOrigin::Local) {
         if (!request.local_track_id.empty()) current_track_.id = request.local_track_id;
     } else {
@@ -1209,10 +1224,10 @@ bool BackendController::start_remote_queue_entry(const std::string& remote_track
         options.expected_duration = duration_ > 0 ? std::optional<double>(duration_) : std::nullopt;
         active_engine_request_ = audio_engine_->load_source(result.source, options);
         set_buffering(active_engine_request_ != 0);
-        return active_engine_request_ != 0;
+        return RemoteStartResult::Started;
     }
 
-    // Network resolution on a worker; completion re-enters via a tracked idle.
+    // Remote track: async stream URL resolution. Return DeferredRemote.
     CancellationToken token;
     {
         std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
@@ -1224,45 +1239,41 @@ bool BackendController::start_remote_queue_entry(const std::string& remote_track
     load_event.payload = RemoteLoadState{generation, static_cast<int>(LoadState::Resolving), {}};
     EventBus::instance().publish_fifo(load_event);
 
-    struct ResolveContext {
-        BackendController* self = nullptr;
+    // Transfer ownership of result to main thread via payload (no shared mutable state).
+    struct ResolvePayload {
         std::shared_ptr<std::atomic<bool>> alive;
-        uint64_t generation = 0;
-        std::atomic<guint> idle_id{0};
+        BackendController* self;
+        uint64_t generation;
+        ResolveRequest request;
         Result<ResolveResult> result;
     };
-    auto ctx = std::make_shared<ResolveContext>();
-    ctx->self = this;
-    ctx->alive = workers_alive_;
-    ctx->generation = generation;
-    ctx->result = Result<ResolveResult>::fail(RemoteErrorCode::Internal, "pending");
-    spawn_background_worker([this, token, result, ctx](const WorkerAliveToken& alive) {
-        if (!alive->load()) return;
+    auto payload = new ResolvePayload{
+        workers_alive_, this, generation, request,
+        Result<ResolveResult>::fail(RemoteErrorCode::Internal, "pending")
+    };
+
+    spawn_background_worker([this, token, payload, generation](const WorkerAliveToken& alive) {
+        if (!alive->load() || generation != load_request_generation_.load()) return;
         auto* resolver_ptr = remote_service_ ? remote_service_->resolver() : nullptr;
-        ctx->result = resolver_ptr ? resolver_ptr->resolve_stream_url(result, token)
-                                   : Result<ResolveResult>::fail(
-                                         RemoteErrorCode::RepositoryUnavailable,
-                                         "resolver unavailable");
-        auto* payload = new std::shared_ptr<ResolveContext>(ctx);
+        payload->result = resolver_ptr ? resolver_ptr->resolve_full(payload->request, token)
+                                       : Result<ResolveResult>::fail(
+                                             RemoteErrorCode::RepositoryUnavailable,
+                                             "resolver unavailable");
+        if (generation != load_request_generation_.load() || !alive->load()) return;
+
         guint id = g_idle_add_full(G_PRIORITY_DEFAULT,
             [](gpointer data) -> gboolean {
-                auto* holder = static_cast<std::shared_ptr<ResolveContext>*>(data);
-                auto& c = **holder;
-                BackendController* self = c.self;
-                if (self && c.alive && c.alive->load() && !self->shutdown_complete_) {
-                    self->apply_remote_resolved(c.generation, std::move(c.result));
+                auto* p = static_cast<ResolvePayload*>(data);
+                if (p->alive && *p->alive && p->self && !p->self->shutdown_complete_) {
+                    p->self->apply_remote_resolved(p->generation, std::move(p->result));
                 }
+                delete p;
                 return G_SOURCE_REMOVE;
-            }, payload,
-            [](gpointer data) {
-                auto* holder = static_cast<std::shared_ptr<ResolveContext>*>(data);
-                if (holder && (*holder)->self) (*holder)->self->untrack_idle_source((*holder)->idle_id.load());
-                delete holder;
-            });
-        ctx->idle_id.store(id);
+            }, payload, nullptr);
         track_idle_source(id);
     });
-    return false;
+
+    return RemoteStartResult::DeferredRemote;
 }
 
 void BackendController::apply_remote_resolved(uint64_t generation,
@@ -2039,13 +2050,14 @@ std::vector<Track> BackendController::get_liked_tracks() {
     return storage_->get_liked_tracks();
 }
 
-std::vector<Track> BackendController::search_tracks(const std::string& query) {
+std::vector<Track> BackendController::search_tracks(const std::string& query,
+                                                    const CancellationToken& cancel) {
     std::vector<Track> results;
     if (storage_) results = storage_->search_tracks(query);
     // [NEW] Merge remote catalogue hits (encoded "remote:<id>" ids play
     // through the existing queue/start path unchanged).
     if (remote_service_ && remote_service_->enabled()) {
-        for (auto& track : remote_service_->search_tracks(query))
+        for (auto& track : remote_service_->search_tracks(query, cancel))
             results.push_back(std::move(track));
     }
     return results;
@@ -3016,7 +3028,6 @@ void BackendController::play_track(const std::string& track_id) {
 }
 
 void BackendController::play_tracks(const std::vector<std::string>& track_ids, size_t start_index) {
-    std::cerr << "BackendController: play_tracks(" << track_ids.size() << " tracks, start=" << start_index << ")" << std::endl;
     if (track_ids.empty()) return;
 
     user_started_playback_ = true;
@@ -3089,7 +3100,7 @@ bool BackendController::start_queue_index(size_t index) {
     // Sync the queue manager cursor to the requested index.
     queue_manager_->set_current_index(index);
 
-    const std::string entry_id = queue_manager_->entry_id_at(index);
+    const std::string track_id = queue_manager_->track_id_at(index);
     const uint64_t generation = load_request_generation_.fetch_add(1) + 1;
     {
         std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
@@ -3114,14 +3125,17 @@ bool BackendController::start_queue_index(size_t index) {
     }
     audio_error_recovery_scheduled_.store(false);
 
-    if (entry_id.rfind("remote:", 0) == 0) {
-        const std::string remote_id = entry_id.substr(7);
-        start_remote_queue_entry(remote_id, generation);
+    if (track_id.rfind("remote:", 0) == 0) {
+        const std::string remote_id = track_id.substr(7);
+        auto r = start_remote_queue_entry(remote_id, generation);
+        if (r == RemoteStartResult::Failed) {
+            std::cerr << "BackendController: Failed to start remote track: " << remote_id << std::endl;
+        }
         position_ = 0.0;
     } else {
         {
             std::lock_guard<std::mutex> lock(storage_mutex_);
-            current_track_ = storage_->get_track(entry_id);
+            current_track_ = storage_->get_track(track_id);
         }
         duration_ = current_track_.duration;
         position_ = 0.0;
@@ -3144,23 +3158,13 @@ bool BackendController::start_queue_index(size_t index) {
                           << current_track_.file_path << std::endl;
         } else {
             std::cerr << "BackendController: Loading track: " << current_track_.file_path << std::endl;
-            if (audio_engine_->load_track(current_track_.file_path)) {
-                std::cerr << "BackendController: Track loaded, playing..." << std::endl;
-                audio_engine_->set_volume(volume_);
-                audio_engine_->play();
-                set_playing(true);
-                consecutive_error_skips_ = 0;
-                update_play_statistics();
-
-                if (visualizer_engine_) {
-                    double viz_rate = audio_engine_->get_viz_sample_rate();
-                    visualizer_engine_->set_sample_rate(viz_rate);
-                    std::cerr << "BackendController: Visualizer sample rate set to " << viz_rate << " Hz" << std::endl;
-                }
-            } else {
-                std::cerr << "BackendController: Failed to load track: "
+            active_engine_request_ = audio_engine_->load_track(current_track_.file_path);
+            set_buffering(active_engine_request_ != 0);
+            if (active_engine_request_ == 0) {
+                std::cerr << "BackendController: async load rejected: "
                           << current_track_.file_path << std::endl;
             }
+            // Playback will start via on_audio_load_state callback (LoadState::Ready -> play, LoadState::Playing -> set_playing)
         }
     }
 

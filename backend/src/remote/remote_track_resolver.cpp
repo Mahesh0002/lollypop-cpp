@@ -1,5 +1,6 @@
 #include "remote/remote_track_resolver.hpp"
 #include <filesystem>
+#include <iostream>
 #include <utility>
 namespace lollypop {
 SourcePreference parse_source_preference(const std::string& value) {
@@ -72,7 +73,7 @@ Result<ResolveResult> RemoteTrackResolver::resolve_metadata(
                 return Result<ResolveResult>::fail(RemoteErrorCode::NotFound,
                                                    "local file unavailable");
             out.origin = MediaOrigin::Local;
-            out.source = MediaSource{MediaTransport::LocalFile, request.local_file_path, "local"};
+            out.source = MediaSource{MediaTransport::LocalFile, request.local_file_path, "local", "", 0};
             fill_remote_display();
             return Result<ResolveResult>::ok(std::move(out));
         }
@@ -83,7 +84,7 @@ Result<ResolveResult> RemoteTrackResolver::resolve_metadata(
             fill_remote_display();
             if (cache_path) {
                 out.origin = MediaOrigin::RemoteCache;
-                out.source = MediaSource{MediaTransport::LocalFile, *cache_path, "remote-cache"};
+                out.source = MediaSource{MediaTransport::LocalFile, *cache_path, "remote-cache", "", 0};
                 return Result<ResolveResult>::ok(std::move(out));
             }
             out.origin = MediaOrigin::Remote;
@@ -96,13 +97,13 @@ Result<ResolveResult> RemoteTrackResolver::resolve_metadata(
             fill_remote_display();
             if (local_exists) {
                 out.origin = MediaOrigin::Local;
-                out.source = MediaSource{MediaTransport::LocalFile, request.local_file_path, "local"};
+                out.source = MediaSource{MediaTransport::LocalFile, request.local_file_path, "local", "", 0};
                 return Result<ResolveResult>::ok(std::move(out));
             }
             if (remote_track) {
                 if (cache_path) {
                     out.origin = MediaOrigin::RemoteCache;
-                    out.source = MediaSource{MediaTransport::LocalFile, *cache_path, "remote-cache"};
+                    out.source = MediaSource{MediaTransport::LocalFile, *cache_path, "remote-cache", "", 0};
                     return Result<ResolveResult>::ok(std::move(out));
                 }
                 out.origin = MediaOrigin::Remote;
@@ -135,5 +136,17 @@ Result<ResolveResult> RemoteTrackResolver::resolve_stream_url(
     result.source.uri = resolved.value->url;
     result.source.transport = MediaTransport::HttpStream;
     return Result<ResolveResult>::ok(std::move(result));
+}
+
+Result<ResolveResult> RemoteTrackResolver::resolve_full(
+    const ResolveRequest& request, const CancellationToken& cancel) const {
+    if (cancel.cancelled())
+        return Result<ResolveResult>::fail(RemoteErrorCode::Cancelled, "cancelled");
+    auto meta = resolve_metadata(request);
+    if (!meta) return meta;
+    if (meta.value.value().origin != MediaOrigin::Remote) return meta;
+    if (cancel.cancelled())
+        return Result<ResolveResult>::fail(RemoteErrorCode::Cancelled, "cancelled");
+    return resolve_stream_url(std::move(meta.value.value()), cancel);
 }
 }  // namespace lollypop

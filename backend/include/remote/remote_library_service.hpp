@@ -55,8 +55,16 @@ public:
     // "remote:<id>" ids so existing UI play paths work unchanged. Remote
     // artwork is prefetched here so the UI shows cover art immediately while
     // the actual audio stays lazy (resolved at play time).
-    std::vector<Track> search_tracks(const std::string& query);
-    std::vector<Track> get_all_remote_tracks(int limit = 1000);
+    // Cancellation token is optional (default-constructed = no cancellation).
+    std::vector<Track> search_tracks(const std::string& query,
+                                     const CancellationToken& cancel = {});
+    // When prefetch_art is false, only artwork already present in the local
+    // media cache is attached (no network requests); used for fast catalogue
+    // browsing of the full cloud library.
+    // Cancellation token is optional (default-constructed = no cancellation).
+    std::vector<Track> get_all_remote_tracks(int limit = 1000,
+                                             bool prefetch_art = true,
+                                             const CancellationToken& cancel = {});
     // Prefetch and cache a remote track's artwork object (keyed by artwork
     // sha256). Returns the local cached artwork path, or empty when
     // unavailable. Public so playback initiation can also warm the cache.

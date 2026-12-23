@@ -56,6 +56,12 @@ class Dispatcher;
 
 namespace lollypop {
 
+enum class RemoteStartResult {
+    Started,        // Sync path completed (local/remote cache)
+    DeferredRemote, // Async resolution started for remote track
+    Failed          // Cannot start (no service, cancelled, etc.)
+};
+
 class StorageManager;  // Forward declaration
 
 class RemoteMediaTransport;  // Forward declaration
@@ -96,7 +102,8 @@ public:
     std::vector<Track> get_recently_added(int limit = 20);
     std::vector<Track> get_recently_played(int limit = 20);
     std::vector<Track> get_liked_tracks();
-    std::vector<Track> search_tracks(const std::string& query);
+    std::vector<Track> search_tracks(const std::string& query,
+                                     const CancellationToken& cancel = {});
     Track get_track(const std::string& track_id);
 
     // Album queries
@@ -648,7 +655,8 @@ private:
     void sync_mpris_capabilities();
 
     bool start_queue_index(size_t index);
-    bool start_remote_queue_entry(const std::string& remote_track_id, uint64_t generation);
+    RemoteStartResult start_remote_queue_entry(const std::string& remote_track_id,
+                                           uint64_t generation);
     void apply_remote_resolved(uint64_t generation, Result<ResolveResult> result);
     void on_audio_load_state(uint64_t request_id, LoadState state, const std::string& error);
     void release_current_remote_pin();

@@ -33,7 +33,7 @@ struct CloudTrack {
     bool has_seektable = false;
     std::string object_key;        // bucket object key, e.g. "media/<id>/original.flac"
     std::string artwork_sha256;    // SHA-256 of embedded artwork (empty when none)
-    std::string artwork_object_key; // bucket object key of the extracted artwork, e.g. "artwork/<id>.jpg"
+    std::string artwork_object_key; // bucket object key of the extracted artwork, e.g. "artwork/<sha256>.jpg"
     uint64_t artwork_size = 0;     // byte size of the extracted artwork object
     bool needs_upload = true;      // set false when already in bucket (unchanged)
 };

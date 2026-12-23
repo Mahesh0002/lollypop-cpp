@@ -5,9 +5,11 @@
 
 #include "ui/pages/SearchResultsPage.hpp"
 #include "main_window.hpp"
+#include "controller.hpp"
 #include "services/IPlayerService.hpp"
 #include "util/accessibility.hpp"
 #include "util/safe_gtk.hpp"
+#include "remote/cancellation.hpp"
 
 #include <gtk/gtk.h>
 #include <algorithm>
@@ -67,14 +69,25 @@ void free_upload_log(gpointer data) {
 } // namespace
 
 SearchResultsPage::SearchResultsPage(MainWindow* main_window,
-                                     ILibraryService* library_service)
-    : main_window_(main_window), library_service_(library_service) {
+                                     ILibraryService* library_service,
+                                     BackendController* backend_controller)
+    : main_window_(main_window),
+      library_service_(library_service),
+      backend_controller_(backend_controller) {
     setup_ui();
 }
 
 SearchResultsPage::~SearchResultsPage() {
     cancel_debounce();
+    // Invalidate in-flight cloud job; worker checks cloud_job_ under lock.
+    cloud_job_.fetch_add(1);
     *alive_ = false;
+    std::thread to_join;
+    {
+        std::lock_guard<std::mutex> lock(cloud_worker_mutex_);
+        to_join = std::move(cloud_worker_);
+    }
+    if (to_join.joinable()) to_join.join();
     // FE-4: wait out any in-flight detached search (it holds g_search_mutex
     // while calling library_service_) so the service cannot be torn down
     // underneath it; later starts observe *alive_ == false and bail out.
@@ -201,12 +214,13 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_visible(icon, TRUE);
     gtk_box_append(GTK_BOX(empty_state_.get()), icon);
 
-    GtkWidget* empty_title = gtk_label_new("No results found");
-    gtk_widget_add_css_class(empty_title, "empty-state-title");
-    gtk_label_set_xalign(GTK_LABEL(empty_title), 0.5);
-    gtk_widget_set_halign(empty_title, GTK_ALIGN_CENTER);
-    gtk_widget_set_visible(empty_title, TRUE);
-    gtk_box_append(GTK_BOX(empty_state_.get()), empty_title);
+    empty_title_.reset(gtk_label_new("No results found"));
+    g_object_ref_sink(empty_title_.get());
+    gtk_widget_add_css_class(empty_title_.get(), "empty-state-title");
+    gtk_label_set_xalign(GTK_LABEL(empty_title_.get()), 0.5);
+    gtk_widget_set_halign(empty_title_.get(), GTK_ALIGN_CENTER);
+    gtk_widget_set_visible(empty_title_.get(), TRUE);
+    gtk_box_append(GTK_BOX(empty_state_.get()), empty_title_.get());
 
     empty_desc_.reset(gtk_label_new("Try a different search term"));
     g_object_ref_sink(empty_desc_.get());
@@ -304,9 +318,10 @@ void SearchResultsPage::set_content(GtkWidget* child) {
     }
 }
 
-void SearchResultsPage::search(const std::string& query, uint64_t generation) {
+void SearchResultsPage::search(const std::string& query) {
+    const uint64_t generation = ++current_generation_;
     current_query_ = query;
-    current_generation_ = generation;
+    cloud_browse_mode_ = false;  // Explicit search clears cloud browse mode
 
     // This call is authoritative: cancel any pending debounced search.
     cancel_debounce();
@@ -317,19 +332,17 @@ void SearchResultsPage::search(const std::string& query, uint64_t generation) {
                               query.c_str());
     }
 
+    if (query.empty()) {
+        load_cloud_library();
+        return;
+    }
+
     if (query_label_) {
-        const std::string label = query.empty()
-            ? std::string()
-            : "Results for \"" + query + "\"";
-        gtk_label_set_text(GTK_LABEL(query_label_.get()), label.c_str());
+        gtk_label_set_text(GTK_LABEL(query_label_.get()),
+                           ("Results for \"" + query + "\"").c_str());
     }
 
     if (!library_service_) return;
-
-    if (query.empty()) {
-        show_empty_state("Enter a search term");
-        return;
-    }
 
     // Show a stable placeholder while the worker runs. Results are applied
     // only if this generation is still current when the idle fires.
@@ -343,12 +356,16 @@ void SearchResultsPage::search(const std::string& query, uint64_t generation) {
     std::shared_ptr<bool> alive = alive_;
     SearchResultsPage* self = this;
 
-    std::thread([service, alive, self, generation, query]() {
+    // Create cancellation token sharing the alive flag
+    auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
+    CancellationToken cancel_token(cancel_flag);
+
+    std::thread([service, alive, self, generation, query, cancel_token]() {
         std::vector<Track> tracks;
         {
             std::lock_guard<std::mutex> lock(g_search_mutex);
             if (!alive || !*alive) return;  // FE-4: page/service torn down
-            tracks = service->search_tracks(query);
+            tracks = service->search_tracks(query, cancel_token);
         }
 
         auto* payload = new SearchResultPayload{
@@ -371,7 +388,7 @@ gboolean SearchResultsPage::on_debounce_timeout(gpointer data) {
     auto* self = static_cast<SearchResultsPage*>(data);
     self->debounce_source_id_ = 0;
     if (self->alive_ && *self->alive_ && !self->pending_query_.empty()) {
-        self->search(self->pending_query_, ++self->current_generation_);
+        self->search(self->pending_query_);
     }
     return G_SOURCE_REMOVE;
 }
@@ -404,8 +421,8 @@ void SearchResultsPage::apply_sectioned_results(uint64_t generation,
     for (const auto& track : tracks) result_track_ids_.push_back(track.id);
 
     // Top Results: first 5 most relevant tracks.
-    size_t top_count = std::min<size_t>(5, tracks.size());
-    top_results_.assign(tracks.begin(), tracks.begin() + top_count);
+    const auto top_count = std::min<size_t>(5, tracks.size());
+    top_results_.assign(tracks.begin(), tracks.begin() + static_cast<std::vector<Track>::difference_type>(top_count));
 
     // Songs: all tracks.
     songs_ = tracks;
@@ -451,7 +468,11 @@ void SearchResultsPage::rebuild_list() {
     bool has_results = !top_results_.empty() || !songs_.empty() ||
                        !albums_.empty() || !artists_.empty();
     if (!has_results) {
-        show_empty_state("No results found for \"" + current_query_ + "\"");
+        if (current_query_.empty()) {
+            show_cloud_empty_state("No tracks in cloud library");
+        } else {
+            show_empty_state("No results found for \"" + current_query_ + "\"");
+        }
         return;
     }
 
@@ -523,7 +544,7 @@ void SearchResultsPage::rebuild_list() {
             gtk_label_set_xalign(GTK_LABEL(count_label), 1.0);
             gtk_box_append(GTK_BOX(box), label);
             gtk_box_append(GTK_BOX(box), count_label);
-            gtk_box_append(GTK_BOX(row), box);
+            gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
             // Page pointer retrieved by the click handler from row data.
             g_object_set_data(G_OBJECT(row), "search-page", this);
             auto* entry_copy = new AlbumSectionEntry(entry);
@@ -569,7 +590,7 @@ void SearchResultsPage::rebuild_list() {
             gtk_label_set_xalign(GTK_LABEL(count_label), 1.0);
             gtk_box_append(GTK_BOX(box), label);
             gtk_box_append(GTK_BOX(box), count_label);
-            gtk_box_append(GTK_BOX(row), box);
+            gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
             g_object_set_data(G_OBJECT(row), "search-page", this);
             auto* entry_copy = new ArtistSectionEntry(entry);
             g_object_set_data_full(G_OBJECT(row), "section-entry", entry_copy,
@@ -607,6 +628,9 @@ void SearchResultsPage::clear_rows() {
 
 void SearchResultsPage::show_empty_state(const std::string& message) {
     clear_rows();
+    if (empty_title_) {
+        gtk_label_set_text(GTK_LABEL(empty_title_.get()), "No results found");
+    }
     if (empty_desc_) {
         gtk_label_set_text(GTK_LABEL(empty_desc_.get()), message.c_str());
     }
@@ -701,7 +725,7 @@ void SearchResultsPage::on_artist_played(const ArtistSectionEntry& entry) {
 
 void SearchResultsPage::refresh() {
     if (!current_query_.empty()) {
-        search(current_query_, ++current_generation_);
+        search(current_query_);
     }
 }
 
@@ -711,13 +735,31 @@ void SearchResultsPage::refresh() {
 
 namespace {
 
-std::string extension_dir() {
-    if (const char* env = g_getenv("MUSIC_EXTENSION_DIR")) {
-        return env;
+std::filesystem::path extension_dir_path() {
+    if (const char* env = g_getenv("MUSIC_EXTENSION_DIR"); env && *env)
+        return std::filesystem::path(env);
+
+    // Preferred: user config location (portable, no source-tree assumption)
+    const char* cfg = g_get_user_config_dir();
+    std::filesystem::path base = cfg && *cfg ? cfg : g_get_home_dir();
+    std::filesystem::path preferred = base / "lollypop-cpp" / "extension";
+    if (std::filesystem::exists(preferred / "scripts" / "push_media_check.py"))
+        return preferred;
+
+    // Optional: alongside the running binary for packaged/dev builds
+    gchar* exe = g_file_read_link("/proc/self/exe", nullptr);
+    if (exe) {
+        std::filesystem::path near = std::filesystem::path(exe).parent_path() / "../share/lollypop-cpp/extension";
+        g_free(exe);
+        std::error_code ec;
+        near = std::filesystem::weakly_canonical(near, ec);
+        if (!ec && std::filesystem::exists(near / "scripts" / "push_media_check.py"))
+            return near;
     }
-    const char* home = g_get_home_dir();
-    return std::string(home) + "/Projects/lollypop-extension";
+    return preferred; // deterministic; UI can show actionable "missing extension" error
 }
+
+std::string extension_dir() { return extension_dir_path().string(); }
 
 std::string venv_python() {
     return extension_dir() + "/.venv/bin/python";
@@ -1040,16 +1082,20 @@ void SearchResultsPage::on_upload_download_finished(const std::string& out,
         append_upload_log("Upload complete! File(s) uploaded directly to HF bucket.");
         append_upload_log("Temp staging cleaned up — nothing saved locally.");
         // Refresh search results to show newly published cloud tracks.
-        // Prefer the active search; if none, use a text query typed into the
-        // upload dialog (URLs themselves are not meaningful search terms).
-        std::string refresh_query = current_query_;
-        if (refresh_query.empty() && !pending_upload_query_.empty() &&
-            pending_upload_query_.find("://") == std::string::npos &&
-            pending_upload_query_.rfind("www.", 0) != 0) {
-            refresh_query = pending_upload_query_;
-        }
-        if (!refresh_query.empty()) {
-            search(refresh_query, ++current_generation_);
+        if (cloud_browse_mode_) {
+            load_cloud_library();
+        } else {
+            // Prefer the active search; if none, use a text query typed into the
+            // upload dialog (URLs themselves are not meaningful search terms).
+            std::string refresh_query = current_query_;
+            if (refresh_query.empty() && !pending_upload_query_.empty() &&
+                pending_upload_query_.find("://") == std::string::npos &&
+                pending_upload_query_.rfind("www.", 0) != 0) {
+                refresh_query = pending_upload_query_;
+            }
+            if (!refresh_query.empty()) {
+                search(refresh_query);
+            }
         }
     } else {
         append_upload_log("Upload failed. See log above.");
@@ -1076,7 +1122,143 @@ void SearchResultsPage::on_search_activated() {
     query = query.substr(start, end - start + 1);
     // Always (re)search on explicit activation: clearing and retyping the same
     // term must run the query again instead of leaving a stale empty state.
-    search(query, ++current_generation_);
+    search(query);
+}
+
+// ---------------------------------------------------------------------------
+// Cloud library browsing (shown when search query is empty)
+// ---------------------------------------------------------------------------
+
+void SearchResultsPage::load_cloud_library() {
+    if (!backend_controller_) {
+        show_cloud_empty_state("Cloud library not configured");
+        return;
+    }
+
+    auto* remote_service = backend_controller_->get_remote_service();
+    if (!remote_service) {
+        show_cloud_empty_state("Cloud library not available");
+        return;
+    }
+
+    // Show loading state immediately (non-blocking).
+    clear_rows();
+    if (empty_title_) {
+        gtk_label_set_text(GTK_LABEL(empty_title_.get()), "Cloud Library");
+    }
+    if (empty_desc_) {
+        gtk_label_set_text(GTK_LABEL(empty_desc_.get()),
+                           "Loading cloud library...");
+    }
+    set_content(empty_state_.get());
+    if (query_label_) {
+        gtk_label_set_text(GTK_LABEL(query_label_.get()), "Cloud Library");
+    }
+
+    std::shared_ptr<bool> alive = alive_;
+    const uint64_t generation = ++current_generation_;
+    const uint64_t job = ++cloud_job_;
+    current_query_.clear();
+    cloud_browse_mode_ = true;
+
+    // Create a cancellation token that shares the alive flag.
+    auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
+    CancellationToken cancel_token(cancel_flag);
+
+    // Join any previous finished worker; then start new owned worker (never detached).
+    {
+        std::lock_guard<std::mutex> lock(cloud_worker_mutex_);
+        if (cloud_worker_.joinable()) cloud_worker_.join();
+        cloud_worker_ = std::thread([this, remote_service, alive, generation, job, cancel_token]() {
+            std::vector<Track> tracks;
+            {
+                std::lock_guard<std::mutex> slock(g_search_mutex);
+                if (!alive || !*alive || job != cloud_job_.load()) return;
+                // MUST stay local-only (prefetch_art=false). No network on browse path.
+                tracks = remote_service->get_all_remote_tracks(500, false, cancel_token);
+            }
+            auto* payload = new SearchResultPayload{alive, this, generation, std::move(tracks)};
+            g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, [](gpointer data) -> gboolean {
+                auto* p = static_cast<SearchResultPayload*>(data);
+                if (p->alive && *p->alive && p->page)
+                    p->page->apply_cloud_library_results(p->generation, std::move(p->tracks));
+                return G_SOURCE_REMOVE;
+            }, payload, free_search_result);
+        });
+    }
+}
+
+void SearchResultsPage::apply_cloud_library_results(uint64_t generation,
+                                                    std::vector<Track>&& tracks) {
+    if (generation != current_generation_) return;  // Stale result
+
+    // Clear prior section data.
+    top_results_.clear();
+    songs_.clear();
+    albums_.clear();
+    artists_.clear();
+    result_track_ids_.clear();
+
+    if (tracks.empty()) {
+        show_cloud_empty_state("No tracks in cloud library");
+        return;
+    }
+
+    // Full ordered result set.
+    result_track_ids_.reserve(tracks.size());
+    for (const auto& track : tracks) result_track_ids_.push_back(track.id);
+
+    // Top Results: first 5 most relevant tracks.
+    const auto top_count = std::min<size_t>(5, tracks.size());
+    top_results_.assign(tracks.begin(), tracks.begin() + static_cast<std::vector<Track>::difference_type>(top_count));
+
+    // Songs: all tracks.
+    songs_ = tracks;
+
+    // Albums: unique (album, artist) pairs, in first-appearance order.
+    {
+        std::unordered_set<std::string> seen_albums;
+        for (const auto& track : tracks) {
+            if (track.album.empty()) continue;
+            std::string key = track.album + "||" + track.artist;
+            if (!seen_albums.insert(key).second) continue;
+            albums_.push_back(AlbumSectionEntry{track.album, track.artist, 0});
+        }
+        // Count tracks per album.
+        for (auto& a : albums_) {
+            a.track_count = static_cast<int>(
+                std::count_if(tracks.begin(), tracks.end(),
+                              [&a](const Track& t) { return t.album == a.album; }));
+        }
+    }
+
+    // Artists: unique artists, in first-appearance order, with track count.
+    {
+        std::unordered_set<std::string> seen_artists;
+        for (const auto& track : tracks) {
+            if (track.artist.empty()) continue;
+            if (!seen_artists.insert(track.artist).second) continue;
+            artists_.push_back(ArtistSectionEntry{track.artist, 0});
+        }
+        for (auto& ar : artists_) {
+            ar.track_count = static_cast<int>(
+                std::count_if(tracks.begin(), tracks.end(),
+                              [&ar](const Track& t) { return t.artist == ar.artist; }));
+        }
+    }
+
+    rebuild_list();
+}
+
+void SearchResultsPage::show_cloud_empty_state(const std::string& message) {
+    clear_rows();
+    if (empty_title_) {
+        gtk_label_set_text(GTK_LABEL(empty_title_.get()), "Cloud Library");
+    }
+    if (empty_desc_) {
+        gtk_label_set_text(GTK_LABEL(empty_desc_.get()), message.c_str());
+    }
+    set_content(empty_state_.get());
 }
 
 } // namespace lollypop

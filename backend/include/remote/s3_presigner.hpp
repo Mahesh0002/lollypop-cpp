@@ -6,9 +6,11 @@
 #include <string>
 #include <vector>
 namespace lollypop {
-// [NEW] Minimal SigV2 presigner for S3-compatible GET URLs (HF Buckets
-// accepts SigV2 presigned URLs; SigV4 presigns were rejected, spike-verified).
+// [NEW] Minimal SigV2/SigV4 presigner for S3-compatible GET URLs.
+// HF Buckets endpoint accepts SigV2 presigned URLs; SigV4 presigns were rejected (spike-verified).
+// Generic AWS S3 endpoints require SigV4. Auto mode selects based on endpoint.
 // HMAC-SHA256 is built on GLib GChecksum; no OpenSSL dependency.
+enum class S3SignMode { Auto, SigV2, SigV4 };
 std::array<unsigned char, 32> sha256_bytes(const void* data, unsigned long len);
 std::array<unsigned char, 20> hmac_sha1(const unsigned char* key, unsigned long key_len,
                                         const void* data, unsigned long len);
@@ -24,6 +26,7 @@ struct PresignRequest {
     std::string secret_access_key;
     std::string region = "us-east-1";
     int expires_seconds = 900;
+    S3SignMode sign_mode = S3SignMode::Auto;
 };
 // Presign at an explicit time (deterministic tests). Nullopt on bad input.
 std::optional<std::string> presign_get_url_at(const PresignRequest& req,

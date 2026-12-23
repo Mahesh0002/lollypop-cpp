@@ -793,6 +793,11 @@ void TrackRow::on_row_activated(GtkListBoxRow* row, gpointer user_data) {
     // gesture, must not trigger a second playback.
     if (g_get_monotonic_time() - self->last_like_press_time_ < 300000) return;
     if (g_get_monotonic_time() - self->last_row_play_time_ < 300000) return;
+    // If gesture already handled this click, don't double-fire.
+    if (self->gesture_triggered_) {
+        self->gesture_triggered_ = false;
+        return;
+    }
     if (self->play_cb_) self->play_cb_(self->track_);
 }
 
@@ -820,6 +825,8 @@ gboolean TrackRow::on_released(GtkGestureClick* gesture, int n_press,
     if (g_get_monotonic_time() - self->last_like_press_time_ < 300000) {
         return FALSE;
     }
+    // Mark that gesture handled this click; prevents on_row_activated from double-firing.
+    self->gesture_triggered_ = true;
     self->last_row_play_time_ = g_get_monotonic_time();
     if (self->play_cb_) self->play_cb_(self->track_);
     return FALSE;

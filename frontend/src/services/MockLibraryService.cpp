@@ -109,7 +109,7 @@ Track MockLibraryService::get_track(const std::string& /*track_id*/) {
 }
 
 std::vector<Track> MockLibraryService::search_tracks(
-    const std::string& /*query*/) {
+    const std::string& /*query*/, const CancellationToken& /*cancel*/) {
     return {};
 }
 
