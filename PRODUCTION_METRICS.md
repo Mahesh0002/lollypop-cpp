@@ -1,6 +1,6 @@
 # Production metric coverage report
 
-Generated: 2026-12-23 11:13:51 UTC  
+Generated: 2026-12-23 11:50:44 UTC  
 Benchmark data: `/tmp/opencode/lollypop-bench/results.json`  
 Generator: `scripts/check_production_metrics.py`
 

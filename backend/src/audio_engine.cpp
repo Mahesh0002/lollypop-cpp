@@ -323,6 +323,12 @@ void AudioEngine::shutdown() {
         g_object_set(impl->appsink, "emit-signals", FALSE, nullptr);
     }
 
+    // Disconnect appsrc callbacks before the pipeline goes away; need-data /
+    // seek-data carry Impl* as user data and can race pipeline teardown.
+    if (impl->appsrc) {
+        g_signal_handlers_disconnect_by_data(impl->appsrc, impl);
+    }
+
     // Disconnect decodebin pad-added handler
     if (impl->decodebin) {
         g_signal_handlers_disconnect_by_func(impl->decodebin,
@@ -511,10 +517,7 @@ void AudioEngine::Impl::push_cached_chunk() {
                 current = true;
             }
         }
-        // Trigger prefetch of next chunks for smooth streaming
-        if (current) {
-            source->prefetch_next_chunks(cloud_position_, 2);
-        }
+        // Chunk prefetching is owned by the controller's 3-song cache window.
         if (current && result.eof) {
             g_signal_emit_by_name(appsrc, "end-of-stream", nullptr);
         }
@@ -889,6 +892,10 @@ void AudioEngine::Impl::destroy_pipeline() {
         gst_element_release_request_pad(tee, tee_audio_pad);
         gst_object_unref(tee_audio_pad);
         tee_audio_pad = nullptr;
+    }
+
+    if (appsrc) {
+        g_signal_handlers_disconnect_by_data(appsrc, this);
     }
 
     if (pipeline) {

@@ -107,6 +107,10 @@ public:
     // next is unknown (empty queue, end w/o repeat, or play_next FIFO pending).
     std::optional<size_t> peek_next_index() const;
 
+    // Up to `count` upcoming indices in playback order starting at the
+    // current index, honoring shuffle/repeat. Used for the 3-song cache window.
+    std::vector<size_t> peek_upcoming_indices(size_t count) const;
+
     // Validation
     bool validate_index(size_t index) const;
 

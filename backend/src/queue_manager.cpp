@@ -233,6 +233,46 @@ std::optional<size_t> QueueManager::peek_next_index() const {
     return std::nullopt;
 }
 
+std::vector<size_t> QueueManager::peek_upcoming_indices(size_t count) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<size_t> out;
+    if (queue_.empty() || count == 0 || current_index_ >= queue_.size()) {
+        return out;
+    }
+    if (repeat_mode_ == RepeatMode::Track) {
+        out.push_back(current_index_);
+        return out;
+    }
+    // "Play next" FIFO is dynamic (inserted on advance); only current is known.
+    if (!play_next_.empty()) {
+        out.push_back(current_index_);
+        return out;
+    }
+    if (shuffle_) {
+        if (shuffle_dirty_ || shuffle_order_.empty()) {
+            out.push_back(current_index_);
+            return out;
+        }
+        auto it = std::find(shuffle_order_.begin(), shuffle_order_.end(),
+                            current_index_);
+        if (it == shuffle_order_.end()) return out;
+        while (out.size() < count && it != shuffle_order_.end()) {
+            out.push_back(*it);
+            ++it;
+        }
+        return out;
+    }
+    for (size_t i = current_index_; i < queue_.size() && out.size() < count; ++i) {
+        out.push_back(i);
+    }
+    if (repeat_mode_ == RepeatMode::Playlist) {
+        for (size_t i = 0; i < current_index_ && out.size() < count; ++i) {
+            out.push_back(i);
+        }
+    }
+    return out;
+}
+
 std::optional<size_t> QueueManager::next_index() {
     std::lock_guard<std::mutex> lock(mutex_);
 

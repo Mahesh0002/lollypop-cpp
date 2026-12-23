@@ -248,7 +248,7 @@ void SearchResultsPage::setup_ui() {
         gtk_box_append(GTK_BOX(sticky_header_.get()), rev);
     }
 
-    // --- Query Label (shows "Results for 'query'") ---
+    // --- Query Label (shows "Results for 'query'") - revealed on hover/active ---
     query_label_.reset(gtk_label_new(""));
     g_object_ref_sink(query_label_.get());
     gtk_widget_add_css_class(query_label_.get(), "search-query-label");
@@ -256,7 +256,16 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_margin_start(query_label_.get(), 24);
     gtk_widget_set_margin_end(query_label_.get(), 24);
     gtk_widget_set_visible(query_label_.get(), TRUE);
-    gtk_box_append(GTK_BOX(sticky_header_.get()), query_label_.get());
+    {
+        GtkWidget* rev = gtk_revealer_new();
+        gtk_revealer_set_transition_type(GTK_REVEALER(rev), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+        gtk_revealer_set_transition_duration(GTK_REVEALER(rev), 180);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(rev), FALSE);
+        gtk_revealer_set_child(GTK_REVEALER(rev), query_label_.get());
+        gtk_widget_set_visible(rev, TRUE);
+        g_object_set_data(G_OBJECT(sticky_header_.get()), "query-revealer", rev);
+        gtk_box_append(GTK_BOX(sticky_header_.get()), rev);
+    }
 
     // --- Progress Wave Container (hidden until playing) ---
     progress_wave_container_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0));
@@ -778,8 +787,10 @@ void SearchResultsPage::update_header_expansion() {
         else gtk_widget_remove_css_class(sticky_header_.get(), "search-header-expanded");
         auto* fr = GTK_REVEALER(g_object_get_data(G_OBJECT(sticky_header_.get()), "filter-revealer"));
         auto* sr = GTK_REVEALER(g_object_get_data(G_OBJECT(sticky_header_.get()), "scope-revealer"));
+        auto* qr = GTK_REVEALER(g_object_get_data(G_OBJECT(sticky_header_.get()), "query-revealer"));
         if (fr) gtk_revealer_set_reveal_child(fr, expanded);
         if (sr) gtk_revealer_set_reveal_child(sr, expanded);
+        if (qr) gtk_revealer_set_reveal_child(qr, expanded);
     }
 }
 

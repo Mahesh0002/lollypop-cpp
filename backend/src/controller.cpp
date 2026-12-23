@@ -328,8 +328,8 @@ bool BackendController::initialize() {
             std::cerr << "BackendController: Failed to initialize disk cache" << std::endl;
         }
 
-        // Bounded RAM stream cache for active remote playback.
-        remote_ram_cache_ = std::make_unique<RemoteMediaRamCache>(64ULL * 1024 * 1024);
+        // Bounded RAM stream cache for the 3-song playback window.
+        remote_ram_cache_ = std::make_unique<RemoteMediaRamCache>();
 
         // HTTP transport must allow the repository endpoint and its CDN
         // redirect hosts (HF bucket URLs 302 to *.hf.co CDN). An empty
@@ -1402,6 +1402,7 @@ void BackendController::setup_audio_callbacks() {
     audio_engine_->set_eos_callback([this]() {
         std::cout << "BackendController: End of stream reached" << std::endl;
         if (queue_manager_->repeat_mode() == RepeatMode::Track) {
+            // Repeat-track keeps the same song, so its chunks stay valid.
             position_ = 0.0;
             audio_engine_->seek(0.0);
             audio_engine_->play();
@@ -1442,9 +1443,11 @@ void BackendController::setup_audio_callbacks() {
                 mpris_server_->update_duration(duration_);
             }
             sync_mpris_capabilities();
-            // Preload the track after next for continuous gapless.
+            // Current song ended: drop its RAM chunks and refresh the window.
+            evict_current_remote_from_ram();
             prefetch_next_queue_track();
         } else {
+            evict_current_remote_from_ram();
             next_track();
         }
     });
@@ -3168,6 +3171,7 @@ bool BackendController::start_queue_index(size_t index) {
         }
     }
 
+    refresh_remote_cache_window();
     emit_track_changed(current_track_);
     emit_position_changed(0.0, duration_);
     emit_queue_changed();
@@ -3193,57 +3197,125 @@ bool BackendController::start_queue_index(size_t index) {
     return playing_;
 }
 
+void BackendController::evict_current_remote_from_ram() {
+    if (!remote_ram_cache_) return;
+    std::string sha = current_media_source_.content_id;
+    if (sha.empty() && !current_remote_track_id_.empty()) {
+        auto it = remote_meta_.find(current_remote_track_id_);
+        if (it != remote_meta_.end()) sha = it->second.sha256;
+    }
+    if (!sha.empty()) remote_ram_cache_->evict_content(sha);
+}
+
 void BackendController::prefetch_next_queue_track() {
-    auto next_idx = queue_manager_->peek_next_index();
-    if (!next_idx.has_value()) return;
+    refresh_remote_cache_window();
+}
 
-    const auto entry_id = queue_manager_->entry_id_at(*next_idx);
-    if (entry_id.empty() || entry_id.rfind("remote:", 0) != 0) return;
-
-    const std::string remote_id = entry_id.substr(7);
-    if (!remote_service_ || !remote_service_->enabled()) return;
+void BackendController::refresh_remote_cache_window() {
+    if (!queue_manager_ || !remote_service_ || !remote_service_->enabled() ||
+        !remote_ram_cache_ || !remote_disk_cache_ || !remote_transport_) {
+        return;
+    }
     auto* resolver = remote_service_->resolver();
-    if (!resolver || !remote_transport_ || !remote_ram_cache_) return;
+    if (!resolver) return;
 
+    // Cancel the previous window job before starting a new one.
     CancellationToken token;
     {
         std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
-        token = current_remote_cancel_;
+        current_window_cancel_.request_cancel();
+        current_window_cancel_ = CancellationToken();
+        token = current_window_cancel_;
+    }
+    const uint64_t window_gen = ++cache_window_generation_;
+
+    const auto indices = queue_manager_->peek_upcoming_indices(3);
+    if (indices.empty()) {
+        remote_ram_cache_->set_priority_window({});
+        return;
     }
 
-    ResolveRequest request;
-    request.remote_track_id = remote_id;
-    request.preference = remote_mode_;
-    request.request_generation = load_request_generation_.load();
+    struct WindowEntry {
+        std::string remote_track_id;
+    };
+    std::vector<WindowEntry> entries;
+    for (size_t idx : indices) {
+        const std::string track_id = queue_manager_->track_id_at(idx);
+        if (track_id.rfind("remote:", 0) != 0) continue;
+        entries.push_back({track_id.substr(7)});
+    }
+    if (entries.empty()) {
+        remote_ram_cache_->set_priority_window({});
+        return;
+    }
 
     auto* ram_cache = remote_ram_cache_.get();
     auto* disk_cache = remote_disk_cache_.get();
     auto* transport = remote_transport_.get();
-    spawn_background_worker([resolver, ram_cache, disk_cache, transport,
-                             request = std::move(request),
-                             token](const WorkerAliveToken& alive) {
-        if (!alive->load() || token.cancelled()) return;
-        auto resolved = resolver->resolve_metadata(request);
-        if (!resolved || token.cancelled()) return;
-        auto stream_res = resolver->resolve_stream_url(
-            std::move(resolved.value.value()), token);
-        if (!stream_res || token.cancelled()) return;
-        ResolveResult& final_result = stream_res.value.value();
-        if (final_result.origin != MediaOrigin::Remote ||
-            final_result.source.transport != MediaTransport::HttpStream ||
-            final_result.source.uri.empty() ||
-            final_result.content_sha256.empty()) {
+    const SourcePreference preference = remote_mode_;
+    const size_t chunk_size = RemoteMediaRamCache::kDefaultChunkSize;
+
+    spawn_background_worker([this, resolver, ram_cache, disk_cache, transport,
+                             entries, preference, token, window_gen,
+                             chunk_size](const WorkerAliveToken& alive) {
+        struct ResolvedSong {
+            std::string sha256;
+            std::string url;
+        };
+        std::vector<ResolvedSong> songs;
+        songs.reserve(entries.size());
+        for (const auto& entry : entries) {
+            if (!alive->load() || token.cancelled() ||
+                window_gen != cache_window_generation_.load()) {
+                return;
+            }
+            ResolveRequest request;
+            request.remote_track_id = entry.remote_track_id;
+            request.preference = preference;
+            request.request_generation = window_gen;
+            auto meta = resolver->resolve_metadata(request);
+            if (!meta || token.cancelled()) continue;
+            auto stream = resolver->resolve_stream_url(
+                std::move(meta.value.value()), token);
+            if (!stream || token.cancelled()) continue;
+            const auto& final_result = stream.value.value();
+            if (final_result.origin != MediaOrigin::Remote ||
+                final_result.source.transport != MediaTransport::HttpStream ||
+                final_result.source.uri.empty() ||
+                final_result.content_sha256.empty()) {
+                continue;
+            }
+            songs.push_back({final_result.content_sha256,
+                             final_result.source.uri});
+        }
+        if (!alive->load() || token.cancelled() ||
+            window_gen != cache_window_generation_.load()) {
             return;
         }
-        // Warm the first chunk in the shared RAM cache. Playback still goes
-        // through the normal resolve/load path, so this cannot affect the
-        // active generation or swap the current source.
-        CachedCloudSource source(
-            final_result.content_sha256, final_result.source.uri,
-            /*total_size=*/0, RemoteMediaRamCache::kDefaultChunkSize,
-            ram_cache, disk_cache, transport);
-        std::vector<uint8_t> warm;
-        (void)source.read_at(0, RemoteMediaRamCache::kDefaultChunkSize, warm);
+
+        // Apply the priority window (current > next > next-next). This evicts
+        // the previous song and any chunks outside the window immediately.
+        std::vector<std::string> ordered_ids;
+        ordered_ids.reserve(songs.size());
+        for (const auto& s : songs) ordered_ids.push_back(s.sha256);
+        ram_cache->set_priority_window(ordered_ids);
+
+        // Prefetch full songs in priority order, chunk by chunk. Each read_at
+        // promotes chunks from disk/cloud into the bounded RAM cache.
+        for (const auto& s : songs) {
+            CachedCloudSource source(s.sha256, s.url, /*total_size=*/0,
+                                     chunk_size, ram_cache, disk_cache,
+                                     transport);
+            std::vector<uint8_t> chunk;
+            for (uint64_t offset = 0;; offset += chunk_size) {
+                if (!alive->load() || token.cancelled() ||
+                    window_gen != cache_window_generation_.load()) {
+                    return;
+                }
+                auto res = source.read_at(offset, chunk_size, chunk);
+                if (res.bytes_read == 0 || res.eof) break;
+            }
+        }
     });
 }
 
@@ -3434,6 +3506,14 @@ bool BackendController::is_bit_perfect_mode() const {
 
 void BackendController::stop() {
     cancel_sleep_timer();
+    {
+        std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
+        current_window_cancel_.request_cancel();
+        current_window_cancel_ = CancellationToken();
+    }
+    ++cache_window_generation_;
+    evict_current_remote_from_ram();
+    if (remote_ram_cache_) remote_ram_cache_->set_priority_window({});
     if (audio_engine_) audio_engine_->clear_preloaded_next_track();
     // Route through PlaybackSourceManager for source-aware behavior.
     playback_source_manager_->stop();
@@ -3751,6 +3831,7 @@ bool BackendController::enqueue_track(const std::string& track_id, bool next) {
     if (queue_manager_->enqueue(track_id, next).empty()) return false;
     user_started_playback_ = true;
     persist_queue();
+    refresh_remote_cache_window();
     emit_queue_changed();
 
     return true;
@@ -3768,6 +3849,7 @@ bool BackendController::insert_into_queue(const std::string& track_id,
     if (!queue_manager_->insert(track_id, index)) return false;
     user_started_playback_ = true;
     persist_queue();
+    refresh_remote_cache_window();
     emit_queue_changed();
     return true;
 }
@@ -3788,6 +3870,7 @@ bool BackendController::remove_from_queue(size_t index) {
 bool BackendController::move_queue_item(size_t from, size_t to) {
     if (!queue_manager_->move(from, to)) return false;
     persist_queue();
+    refresh_remote_cache_window();
     emit_queue_changed();
     sync_mpris_capabilities();
     return true;
@@ -3827,6 +3910,7 @@ void BackendController::set_shuffle(bool enabled) {
     }
     sync_mpris_capabilities();
     emit_shuffle_changed(enabled);
+    refresh_remote_cache_window();
     // The queue view follows the shuffle permutation, so rebuild it too.
     emit_queue_changed();
 }

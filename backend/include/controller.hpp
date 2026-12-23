@@ -482,6 +482,8 @@ private:
     bool history_recorded_for_request_ = false;
     mutable std::mutex remote_cancel_mutex_;
     CancellationToken current_remote_cancel_;
+    CancellationToken current_window_cancel_;
+    std::atomic<uint64_t> cache_window_generation_{0};
     std::vector<BufferingProgressCallback> buffering_progress_callbacks_;
 
     std::vector<TrackChangedCallback> track_changed_callbacks_;
@@ -670,6 +672,8 @@ private:
                               const std::string& entry_id,
                               const std::string& source);
     void prefetch_next_queue_track();
+    void refresh_remote_cache_window();
+    void evict_current_remote_from_ram();
 
     bool load_metadata_cache();
     void save_metadata_cache();

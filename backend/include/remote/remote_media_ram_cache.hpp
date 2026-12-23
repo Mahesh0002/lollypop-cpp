@@ -54,9 +54,9 @@ struct RamCacheStats {
 
 class RemoteMediaRamCache {
 public:
-    // Default cap: 64 MiB. Keeps memory bounded while allowing enough headroom
-    // for smooth streaming (256 chunks * 256 KiB).
-    static constexpr uint64_t kDefaultLimitBytes = 64ULL * 1024 * 1024;
+    // Default cap: 192 MiB. Sized for the 3-song streaming window
+    // (current > next > next-next) while keeping RAM strictly bounded.
+    static constexpr uint64_t kDefaultLimitBytes = 192ULL * 1024 * 1024;
 
     // Fixed chunk size (spec 7.x): 256 KiB chunks. Tunable constant.
     static constexpr size_t kDefaultChunkSize = 256 * 1024;
@@ -81,8 +81,15 @@ public:
     bool put(const std::string& content_id, size_t chunk_index,
              std::vector<uint8_t> data);
 
-    // Removes all chunks for a content id (e.g. when a track is skipped).
+    // Removes all chunks for a content id (e.g. when a track ends or is skipped).
     void evict_content(const std::string& content_id);
+
+    // Restrict the cache to an ordered priority window of content ids.
+    // The first entry has the highest priority (current track), the last the
+    // lowest (next-next). Chunks for content ids outside the window are
+    // evicted immediately. An empty window clears the restriction and evicts
+    // everything currently cached.
+    void set_priority_window(std::vector<std::string> ordered_content_ids);
 
     // Total bytes currently held (compressed data + overhead).
     uint64_t bytes_used() const { return bytes_used_.load(); }
@@ -105,11 +112,18 @@ private:
     void evict_to_fit(uint64_t needed_bytes);
     void evict_lru_locked();
     uint64_t now_ms() const;
+    // Lower rank = higher priority. No window set => unbounded priority.
+    size_t priority_rank_locked(const std::string& content_id) const;
+    void move_to_front_locked(const std::string& key);
 
     mutable std::mutex mutex_;
     uint64_t limit_bytes_;
     size_t chunk_size_;
     std::atomic<uint64_t> bytes_used_{0};
+
+    // Priority-ordered window (current > next > next-next).
+    bool window_active_ = false;
+    std::unordered_map<std::string, size_t> window_rank_;
 
     // Key: content_id + "|" + chunk_index
     std::unordered_map<std::string, ChunkEntry> chunks_;
