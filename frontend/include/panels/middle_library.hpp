@@ -31,6 +31,7 @@ public:
     GtkWidget* get_widget() const { return overlay_; }
 
     void set_active_page(const std::string& page_id);
+    const std::string& active_page() const { return active_page_id_; }
     // Walk the navigation history. Returns false when there is nowhere to go.
     bool go_back();
     void register_page(std::unique_ptr<LibraryPage> page);
@@ -55,6 +56,7 @@ public:
 
     // Connect SongsPage scroll handling to the shared scrolled window
     void connect_scroll_handling();
+    double current_scroll() const;
 
 private:
     MainWindow* main_window_;
@@ -68,8 +70,6 @@ private:
     std::unordered_map<std::string, std::unique_ptr<LibraryPage>> pages_;
     std::string active_page_id_;
 
-    // Search history replay still uses a generation token.
-    uint64_t search_generation_ = 0;
     // Lifetime token for timeout callbacks. Plain C++ objects are not
     // GObjects, so GWeakRef must never be used on `this`.
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
@@ -96,7 +96,6 @@ private:
                           const std::string& param = std::string());
     void apply_history_entry(const HistoryEntry& entry, bool restore_scroll);
     void schedule_scroll(double offset);
-    double current_scroll() const;
 
     static gboolean on_scroll_restore_idle(gpointer data);
     static void on_scroll_changed(GtkAdjustment* adjustment, gpointer user_data);

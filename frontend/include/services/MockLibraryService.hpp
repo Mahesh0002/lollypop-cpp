@@ -55,7 +55,8 @@ public:
     Track get_track(const std::string& track_id) override;
 
     // Search
-    std::vector<Track> search_tracks(const std::string& query) override;
+    std::vector<Track> search_tracks(const std::string& query,
+                                     const CancellationToken& cancel = {}) override;
 
     // Favourites / Likes
     void toggle_like(const std::string& track_id) override;

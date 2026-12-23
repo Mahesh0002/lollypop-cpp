@@ -14,16 +14,19 @@ jobs:
     container: archlinux:base-devel
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
       - name: Install dependencies
         run: |
           pacman -Syu --noconfirm --needed \
             cmake gcc gettext pkgconf python \
+            python-gobject gobject-introspection-runtime \
             gtk4 libadwaita sqlite \
             gstreamer gst-plugins-base \
-            taglib curl glibmm-2.68
-
-      - name: Checkout
-        uses: actions/checkout@v5
+            taglib curl glibmm-2.68 \
+            gtest \
+            xorg-server-xvfb
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

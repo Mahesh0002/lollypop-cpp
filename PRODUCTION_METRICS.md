@@ -1,6 +1,6 @@
 # Production metric coverage report
 
-Generated: 2026-12-12 10:36:32 UTC  
+Generated: 2026-12-23 11:13:51 UTC  
 Benchmark data: `/tmp/opencode/lollypop-bench/results.json`  
 Generator: `scripts/check_production_metrics.py`
 
@@ -60,9 +60,9 @@ or a regression. Use `--strict` to make every non-PASS status fatal.
 | S12-001 | Frontend_Backend_Analysis.md §12 | Crash probability (UI) | <0.5% per session | NOT MEASURED; 0/0 headless sessions completed without a crash | NOT_MEASURED | headless benchmark sessions | SIGTERM from the harness is not a crash; rule of three puts the 95% upper bound near 300% for 0 clean sessions, so roughly 600 clean sessions would be needed to bound 0.5% |
 | S12-002 | Frontend_Backend_Analysis.md §12 | TrackRow menu ownership | no ambiguous ownership | single menu factory + destructor/destroy-notify registry cleanup | PASS | TrackRow.cpp static lifecycle check |  |
 | S12-003 | Frontend_Backend_Analysis.md §12 | Queue scalability | 5000+ tracks | 5000-track QueueManager test present; suite not measured | NOT_MEASURED | test_queue_manager.cpp ScalesTo5000Tracks |  |
-| S12-004 | Frontend_Backend_Analysis.md §12 | CSS correctness | 95% | 75% (6/8 gates) | REGRESSION | static CSS/design gate aggregate | RTL, single focus ring |
+| S12-004 | Frontend_Backend_Analysis.md §12 | CSS correctness | 95% | 62% (5/8 gates) | REGRESSION | static CSS/design gate aggregate | design consistency, RTL, single focus ring |
 | S12-005 | Frontend_Backend_Analysis.md §12 | Typography token families | 1 | 1 | PASS | canonical --font-* family vs deprecated aliases |  |
-| S12-006 | Frontend_Backend_Analysis.md §12 | Typography fidelity | 95% | 83% | REGRESSION | 15 scaled tokens, no literal sizes, bundled font, runtime font registration | font file is bundled but no FcConfigAppFontAddFile call was found |
+| S12-006 | Frontend_Backend_Analysis.md §12 | Typography fidelity | 95% | 67% | REGRESSION | 15 scaled tokens, no literal sizes, bundled font, runtime font registration | font file is bundled but no FcConfigAppFontAddFile call was found |
 | S12-007 | Frontend_Backend_Analysis.md §12 | Focus-ring treatments | 1 | 4 | REGRESSION | focus-visible declarations using --border-focus |  |
 | S12-008 | Frontend_Backend_Analysis.md §12 | Custom widgets with accessible names | 100% | 100% (6 audited widgets) | PASS | accessibility helper scan |  |
 | S12-009 | Frontend_Backend_Analysis.md §12 | Hover-only controls | 0 | 0 | PASS | CSS hover/focus companion scan |  |
@@ -116,7 +116,7 @@ or a regression. Use `--strict` to make every non-PASS status fatal.
 - **PARTIAL** `DSH-006` Long names, missing art, large queue
 - **NOT_MEASURED** `S12-001` Crash probability (UI) — SIGTERM from the harness is not a crash; rule of three puts the 95% upper bound near 300% for 0 clean sessions, so roughly 600 clean sessions would be needed to bound 0.5%
 - **NOT_MEASURED** `S12-003` Queue scalability
-- **REGRESSION** `S12-004` CSS correctness — RTL, single focus ring
+- **REGRESSION** `S12-004` CSS correctness — design consistency, RTL, single focus ring
 - **REGRESSION** `S12-006` Typography fidelity — font file is bundled but no FcConfigAppFontAddFile call was found
 - **REGRESSION** `S12-007` Focus-ring treatments
 - **REGRESSION** `S12-010` Callback safety — widget-scoped callbacks are not counted; service callbacks are

@@ -44,7 +44,8 @@ public:
 
     GtkWidget* get_widget() const { return main_box_; }
 
-    void update_track_info(const std::string& title,
+    void update_track_info(const std::string& track_id,
+                           const std::string& title,
                            const std::string& artist,
                            const std::string& artwork_path);
     void update_playback_position(double position, double duration);
@@ -61,6 +62,9 @@ public:
 
     // Kept for compatibility; the panel also tracks live GTK allocation.
     void set_panel_height(int height);
+
+    // Origin label for the currently playing track (Local / Cloud).
+    void set_track_origin(const std::string& track_id);
 
     // Lyrics service integration (public for MainWindow callback).
     void request_lyrics_for_track(const std::string& track_id);
@@ -84,6 +88,7 @@ private:
 
     GtkWidget* track_title_label_;
     GtkWidget* track_artist_label_;
+    GtkWidget* track_origin_label_;  // "Local" / "Cloud" source indicator
 
     // [prev] [shared wavy progress] [next]
     GtkWidget* progress_box_;

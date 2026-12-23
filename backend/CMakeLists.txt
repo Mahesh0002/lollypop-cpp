@@ -29,6 +29,7 @@ pkg_check_modules(GSTREAMER REQUIRED IMPORTED_TARGET
 pkg_check_modules(GIOMM REQUIRED IMPORTED_TARGET giomm-2.68)
 pkg_check_modules(TAGLIB REQUIRED IMPORTED_TARGET taglib)
 pkg_check_modules(LIBCURL REQUIRED IMPORTED_TARGET libcurl)
+pkg_check_modules(LIBSECRET QUIET IMPORTED_TARGET libsecret-1)
 find_package(Threads REQUIRED)
 # nlohmann_json is header-only, include from third_party
 target_include_directories(lollypop-backend PUBLIC
@@ -43,6 +44,10 @@ target_link_libraries(lollypop-backend PUBLIC
     Threads::Threads
     lollypop-storage
 )
+if(LIBSECRET_FOUND)
+    target_link_libraries(lollypop-backend PUBLIC PkgConfig::LIBSECRET)
+    target_compile_definitions(lollypop-backend PRIVATE HAVE_LIBSECRET=1)
+endif()
 
 target_include_directories(lollypop-backend PUBLIC
     ${GSTREAMER_INCLUDE_DIRS}

@@ -41,6 +41,8 @@ public:
     AppleAlbumTile& operator=(const AppleAlbumTile&) = delete;
 
     GtkWidget* get_widget() const { return widget_.get(); }
+    GtkWidget* get_name_label() const { return name_label_; }
+    GtkWidget* get_artist_label() const { return artist_label_; }
 
     void set_play_callback(PlayCallback cb) { play_cb_ = std::move(cb); }
     void set_click_callback(ClickCallback cb) { click_cb_ = std::move(cb); }

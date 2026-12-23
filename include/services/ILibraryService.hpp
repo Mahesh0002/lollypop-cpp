@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "types.hpp"
+#include "remote/cancellation.hpp"
 
 namespace lollypop {
 
@@ -89,7 +90,9 @@ public:
     virtual Track get_track(const std::string& track_id) = 0;
 
     // --- Search (FTS5 where suitable) ---
-    virtual std::vector<Track> search_tracks(const std::string& query) = 0;
+    // Cancellation token is optional (default-constructed = no cancellation).
+    virtual std::vector<Track> search_tracks(const std::string& query,
+                                             const CancellationToken& cancel = {}) = 0;
 
     // --- Favourites / Likes ---
     virtual void toggle_like(const std::string& track_id) = 0;

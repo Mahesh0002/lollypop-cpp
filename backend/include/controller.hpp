@@ -23,6 +23,7 @@
 #include <optional>
 #include <cstddef>
 #include <chrono>
+#include <unordered_map>
 
 #include <glib.h>
 
@@ -51,10 +52,21 @@ class Dispatcher;
 
 #include "services/ILibraryService.hpp"
 #include "services/ILyricsService.hpp"
+#include "remote/remote_library_service.hpp"
 
 namespace lollypop {
 
+enum class RemoteStartResult {
+    Started,        // Sync path completed (local/remote cache)
+    DeferredRemote, // Async resolution started for remote track
+    Failed          // Cannot start (no service, cancelled, etc.)
+};
+
 class StorageManager;  // Forward declaration
+
+class RemoteMediaTransport;  // Forward declaration
+class RemoteMediaCache;      // Forward declaration
+class RemoteMediaRamCache;   // Forward declaration
 
 class BackendController : public IPlayerService, public ILibraryService, public ILyricsService {
 public:
@@ -90,7 +102,8 @@ public:
     std::vector<Track> get_recently_added(int limit = 20);
     std::vector<Track> get_recently_played(int limit = 20);
     std::vector<Track> get_liked_tracks();
-    std::vector<Track> search_tracks(const std::string& query);
+    std::vector<Track> search_tracks(const std::string& query,
+                                     const CancellationToken& cancel = {});
     Track get_track(const std::string& track_id);
 
     // Album queries
@@ -229,10 +242,21 @@ public:
     std::vector<std::string> get_queue_view() const;
     size_t get_queue_index() const;
 
+    // Diagnostics (spec 9.2).
+    IPlayerService::Diagnostics get_diagnostics() const;
+    void set_bit_perfect_mode(bool enabled);
+    bool is_bit_perfect_mode() const;
+
     // KDE Connect devices (phone paired via kdeconnectd, if running).
     std::vector<KdeDeviceInfo> get_kde_devices() const override;
     bool kde_ping_device(const std::string& device_id) override;
     bool kde_ring_device(const std::string& device_id) override;
+    bool kde_send_media_action(const std::string& device_id,
+                               const std::string& action) override;
+    bool kde_seek_media(const std::string& device_id, int position_ms) override;
+    bool kde_set_media_volume(const std::string& device_id, int percent) override;
+    bool kde_set_media_player(const std::string& device_id,
+                              const std::string& player) override;
 
     // Audio output device routing (persisted as player.output_device).
     std::vector<AudioOutputDevice> get_output_devices() const override;
@@ -274,6 +298,18 @@ public:
     ArtworkManager* get_artwork_manager() const { return artwork_manager_.get(); }
     QueueManager* get_queue_manager() const { return queue_manager_.get(); }
     PlaybackSourceManager* get_playback_source_manager() const { return playback_source_manager_.get(); }
+    RemoteLibraryService* get_remote_service() const { return remote_service_.get(); }
+
+    // Remote library (spec Sections 6, 9). Identifiers are remote catalogue
+    // track IDs; they are never written into local storage as local IDs.
+    void play_remote_track(const std::string& remote_track_id);
+    bool enqueue_remote_track(const std::string& remote_track_id, bool next = false);
+    void refresh_remote_catalogue();
+    void set_remote_source_preference(SourcePreference preference);
+    SourcePreference get_remote_source_preference() const { return remote_mode_; }
+    void add_buffering_progress_callback(BufferingProgressCallback cb) override {
+        buffering_progress_callbacks_.push_back(std::move(cb));
+    }
 
     // Callbacks for UI updates (multicast - multiple observers supported)
     using TrackChangedCallback = std::function<void(const Track&)>;
@@ -382,6 +418,12 @@ private:
     std::shared_ptr<MprisManager> mpris_manager_;
     std::unique_ptr<MprisServer> mpris_server_;
     std::unique_ptr<KdeConnectManager> kdeconnect_manager_;
+
+    // Remote streaming cache/transport (spec 7/8). Owned by the controller
+    // and injected into the audio engine for cached-source playback.
+    std::unique_ptr<RemoteMediaTransport> remote_transport_;
+    std::unique_ptr<RemoteMediaCache> remote_disk_cache_;
+    std::unique_ptr<RemoteMediaRamCache> remote_ram_cache_;
     std::unique_ptr<LibraryScanner> library_scanner_;
     std::unique_ptr<FileWatcher> file_watcher_;
     std::unique_ptr<CavaVisualizer> cava_visualizer_;
@@ -415,6 +457,32 @@ private:
 
     std::unique_ptr<QueueManager> queue_manager_;
     std::unique_ptr<PlaybackSourceManager> playback_source_manager_;
+    std::unique_ptr<RemoteLibraryService> remote_service_;
+    SourcePreference remote_mode_ = SourcePreference::Automatic;
+    bool audio_source_enabled_ = false;
+
+    // [NEW] Remote playback state (spec 6.3). Signed URIs live only here and
+    // in the engine load context; Track::file_path stays URL-free.
+    struct RemoteQueueMeta {
+        std::string remote_track_id;
+        std::string sha256;
+        SourcePreference preference = SourcePreference::Automatic;
+        std::string availability = "available";  // available|unavailable|resolving
+        std::string local_track_id;
+        std::string title;
+        std::string artist;
+    };
+    std::unordered_map<std::string, RemoteQueueMeta> remote_meta_;
+    MediaSource current_media_source_;
+    std::string current_remote_track_id_;
+    std::string current_pinned_sha256_;
+    std::atomic<uint64_t> load_request_generation_{0};
+    uint64_t active_engine_request_ = 0;
+    bool stats_recorded_for_request_ = false;
+    bool history_recorded_for_request_ = false;
+    mutable std::mutex remote_cancel_mutex_;
+    CancellationToken current_remote_cancel_;
+    std::vector<BufferingProgressCallback> buffering_progress_callbacks_;
 
     std::vector<TrackChangedCallback> track_changed_callbacks_;
     std::vector<PositionChangedCallback> position_changed_callbacks_;
@@ -508,6 +576,19 @@ private:
     double position_ = 0.0;
     double duration_ = 0.0;
 
+    // Listening history stack (most recent entry at the back). Used by the
+    // 3-second Previous rule: going back to a prior history entry must not
+    // reorder the queue. Capped at kMaxHistorySize.
+    static constexpr size_t kMaxHistorySize = 200;
+    struct HistoryEntry {
+        std::string track_id;
+        std::string entry_id;
+        std::string source;      // local / cloud / ram / disk
+        int64_t started_at = 0;  // unix seconds
+    };
+    std::vector<HistoryEntry> history_stack_;
+    std::mutex history_mutex_;
+
     // Seek debounce and generation tracking.
     std::atomic<uint64_t> seek_generation_{0};
     guint seek_debounce_timer_id_ = 0;
@@ -574,8 +655,21 @@ private:
     void sync_mpris_capabilities();
 
     bool start_queue_index(size_t index);
+    RemoteStartResult start_remote_queue_entry(const std::string& remote_track_id,
+                                           uint64_t generation);
+    void apply_remote_resolved(uint64_t generation, Result<ResolveResult> result);
+    void on_audio_load_state(uint64_t request_id, LoadState state, const std::string& error);
+    void release_current_remote_pin();
+    void remember_remote_meta(const RemoteTrackInfo& info, SourcePreference preference);
+    RemoteQueueMeta& remote_meta_for(const std::string& remote_track_id);
+    void load_remote_settings();
+    void persist_queue_v2();
     void update_play_statistics();
     void persist_queue();
+    void record_history_entry(const std::string& track_id,
+                              const std::string& entry_id,
+                              const std::string& source);
+    void prefetch_next_queue_track();
 
     bool load_metadata_cache();
     void save_metadata_cache();

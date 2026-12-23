@@ -33,6 +33,19 @@ struct KdeDeviceInfo {
     bool reachable = false;
     // This machine can control the device's media player.
     bool media_control = false;
+    // Now-playing mirrored from the device (mprisremote plugin); empty
+    // when the device Exposes no player or is unreachable.
+    std::string now_title;
+    std::string now_artist;
+    std::string now_album;
+    std::string now_art_url;      // local file:// cache path on this host
+    std::string now_player;       // active player name on the device
+    bool now_is_playing = false;
+    bool now_can_seek = false;
+    int now_length_ms = 0;
+    int now_position_ms = 0;
+    int now_volume = -1;          // 0-100, -1 unknown
+    std::vector<std::string> now_player_list;
     // The device can control this application's playback (via MPRIS).
     bool media_remote = false;
 };
@@ -57,6 +70,21 @@ public:
         return false;
     }
     virtual bool kde_ring_device(const std::string& /*device_id*/) {
+        return false;
+    }
+    // Remote media control (KDE Connect mprisremote); defaults: unsupported.
+    virtual bool kde_send_media_action(const std::string& /*device_id*/,
+                                       const std::string& /*action*/) {
+        return false;
+    }
+    virtual bool kde_seek_media(const std::string& /*device_id*/, int /*position_ms*/) {
+        return false;
+    }
+    virtual bool kde_set_media_volume(const std::string& /*device_id*/, int /*percent*/) {
+        return false;
+    }
+    virtual bool kde_set_media_player(const std::string& /*device_id*/,
+                                      const std::string& /*player*/) {
         return false;
     }
 
@@ -106,6 +134,29 @@ public:
     virtual void cancel_sleep_timer() = 0;
     virtual int sleep_timer_remaining() const = 0;
 
+    // --- Diagnostics (spec 9.2) ---
+    struct Diagnostics {
+        std::string source;           // local / cloud / ram / disk
+        std::string source_format;    // e.g. "audio/x-raw, S16LE, 44100, 2ch"
+        int source_sample_rate = 0;
+        int source_channels = 0;
+        std::string output_format;    // negotiated output sink format
+        int output_sample_rate = 0;
+        int output_channels = 0;
+        bool bit_perfect_mode = false;
+        bool bit_perfect_verified = false;
+        uint64_t ram_cache_bytes = 0;
+        uint64_t ram_cache_limit = 0;
+        size_t ram_cache_chunks = 0;
+        uint64_t ram_cache_hits = 0;
+        uint64_t ram_cache_misses = 0;
+        uint64_t disk_cache_bytes = 0;
+        uint64_t disk_cache_limit = 0;
+    };
+    virtual Diagnostics get_diagnostics() const { return {}; }
+    virtual void set_bit_perfect_mode(bool enabled) {}
+    virtual bool is_bit_perfect_mode() const { return false; }
+
     // --- Callbacks for UI updates (marshalled to GTK main context) ---
     using TrackChangedCallback = std::function<void(const Track&)>;
     using PositionChangedCallback = std::function<void(double position, double duration)>;
@@ -146,6 +197,10 @@ public:
         KdeDevicesChangedCallback /*cb*/) {}
     virtual void add_output_device_changed_callback(
         OutputDeviceChangedCallback /*cb*/) {}
+    // [NEW] Buffering progress percentage (0-100). Default: unsupported.
+    using BufferingProgressCallback = std::function<void(int percent)>;
+    virtual void add_buffering_progress_callback(
+        BufferingProgressCallback /*cb*/) {}
 };
 
 } // namespace lollypop

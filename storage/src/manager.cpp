@@ -93,7 +93,7 @@ namespace lollypop {
 struct StorageManager::Impl {
     sqlite3* db = nullptr;
     std::string db_path;
-    int schema_version = 7;
+    int schema_version = 9;
 
     std::mutex ro_mutex;
     std::vector<sqlite3*> read_only_connections;
@@ -388,6 +388,60 @@ bool StorageManager::migrate_schema(int from_version, int to_version) {
                 sqlite3_free(error);
                 return false;
             }
+        }
+    }
+
+    if (from_version < 8) {
+        // [NEW] Local/remote association (spec 6.6). Additive only: local
+        // track IDs and playlists are never rewritten.
+        const char* sql = R"(
+            CREATE TABLE IF NOT EXISTS track_associations (
+                local_track_id   TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                remote_track_id  TEXT NOT NULL,
+                remote_sha256    TEXT,
+                match_method     TEXT NOT NULL,
+                confidence       REAL NOT NULL DEFAULT 0.0,
+                created_at       INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (local_track_id, remote_track_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_track_associations_remote
+                ON track_associations(remote_track_id);
+            CREATE INDEX IF NOT EXISTS idx_track_associations_sha
+                ON track_associations(remote_sha256);
+        )";
+        char* error = nullptr;
+        if (sqlite3_exec(impl_->db, sql, nullptr, nullptr, &error) != SQLITE_OK) {
+            std::cerr << "Schema migration v8 failed: " << (error ? error : "unknown") << std::endl;
+            sqlite3_free(error);
+            return false;
+        }
+    }
+
+    if (from_version < 9) {
+        // [NEW] Listening history (spec 4.3). Tracks what was played, when,
+        // and from which source, to support Previous/history navigation and
+        // diagnostics. Additive only.
+        const char* sql = R"(
+            CREATE TABLE IF NOT EXISTS listening_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id TEXT NOT NULL,
+                entry_id TEXT DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'local',
+                started_at INTEGER NOT NULL DEFAULT 0,
+                played_ms INTEGER NOT NULL DEFAULT 0,
+                completed INTEGER NOT NULL DEFAULT 0,
+                position_seconds REAL NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_listening_history_track
+                ON listening_history(track_id);
+            CREATE INDEX IF NOT EXISTS idx_listening_history_started
+                ON listening_history(started_at DESC);
+        )";
+        char* error = nullptr;
+        if (sqlite3_exec(impl_->db, sql, nullptr, nullptr, &error) != SQLITE_OK) {
+            std::cerr << "Schema migration v9 failed: " << (error ? error : "unknown") << std::endl;
+            sqlite3_free(error);
+            return false;
         }
     }
 
@@ -1624,6 +1678,106 @@ std::optional<std::string> StorageManager::get_preference(const std::string& key
     return result;
 }
 
+namespace {
+StorageManager::TrackAssociation row_to_association(sqlite3_stmt* stmt) {
+    StorageManager::TrackAssociation a;
+    auto txt = [](sqlite3_stmt* s, int col) {
+        const unsigned char* t = sqlite3_column_text(s, col);
+        return t ? std::string(reinterpret_cast<const char*>(t)) : std::string{};
+    };
+    a.local_track_id = txt(stmt, 0);
+    a.remote_track_id = txt(stmt, 1);
+    a.remote_sha256 = txt(stmt, 2);
+    a.match_method = txt(stmt, 3);
+    a.confidence = sqlite3_column_double(stmt, 4);
+    a.created_at = sqlite3_column_int64(stmt, 5);
+    return a;
+}
+constexpr const char* kAssocColumns =
+    "local_track_id, remote_track_id, remote_sha256, match_method, confidence, created_at";
+}  // namespace
+
+int StorageManager::get_schema_version() const { return impl_->schema_version; }
+
+bool StorageManager::upsert_track_association(const TrackAssociation& assoc) {
+    if (!impl_->db || assoc.local_track_id.empty() || assoc.remote_track_id.empty())
+        return false;
+    const char* sql =
+        "INSERT OR REPLACE INTO track_associations "
+        "(local_track_id, remote_track_id, remote_sha256, match_method, confidence, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?);";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_text(stmt, 1, assoc.local_track_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, assoc.remote_track_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, assoc.remote_sha256.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, assoc.match_method.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_double(stmt, 5, assoc.confidence);
+    sqlite3_bind_int64(stmt, 6, assoc.created_at != 0 ? assoc.created_at
+                                                     : static_cast<sqlite3_int64>(std::time(nullptr)));
+    int rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE;
+}
+
+std::optional<StorageManager::TrackAssociation>
+StorageManager::get_association_for_local(const std::string& local_track_id) const {
+    if (!impl_->db) return std::nullopt;
+    std::string sql = std::string("SELECT ") + kAssocColumns +
+                      " FROM track_associations WHERE local_track_id = ? LIMIT 1;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(impl_->db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        return std::nullopt;
+    sqlite3_bind_text(stmt, 1, local_track_id.c_str(), -1, SQLITE_TRANSIENT);
+    std::optional<TrackAssociation> result;
+    if (sqlite3_step(stmt) == SQLITE_ROW) result = row_to_association(stmt);
+    sqlite3_finalize(stmt);
+    return result;
+}
+
+std::optional<StorageManager::TrackAssociation>
+StorageManager::get_association_for_remote(const std::string& remote_track_id) const {
+    if (!impl_->db) return std::nullopt;
+    std::string sql = std::string("SELECT ") + kAssocColumns +
+                      " FROM track_associations WHERE remote_track_id = ? LIMIT 1;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(impl_->db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        return std::nullopt;
+    sqlite3_bind_text(stmt, 1, remote_track_id.c_str(), -1, SQLITE_TRANSIENT);
+    std::optional<TrackAssociation> result;
+    if (sqlite3_step(stmt) == SQLITE_ROW) result = row_to_association(stmt);
+    sqlite3_finalize(stmt);
+    return result;
+}
+
+std::vector<StorageManager::TrackAssociation>
+StorageManager::get_associations_for_sha256(const std::string& sha256) const {
+    std::vector<TrackAssociation> out;
+    if (!impl_->db) return out;
+    std::string sql = std::string("SELECT ") + kAssocColumns +
+                      " FROM track_associations WHERE remote_sha256 = ?;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(impl_->db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    sqlite3_bind_text(stmt, 1, sha256.c_str(), -1, SQLITE_TRANSIENT);
+    while (sqlite3_step(stmt) == SQLITE_ROW) out.push_back(row_to_association(stmt));
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+bool StorageManager::delete_track_association(const std::string& local_track_id,
+                                              const std::string& remote_track_id) {
+    if (!impl_->db) return false;
+    const char* sql = "DELETE FROM track_associations WHERE local_track_id = ? AND remote_track_id = ?;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_text(stmt, 1, local_track_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, remote_track_id.c_str(), -1, SQLITE_TRANSIENT);
+    int rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE;
+}
+
 sqlite3* StorageManager::open_read_only() {
     sqlite3* ro_db = nullptr;
     int rc = sqlite3_open_v2(impl_->db_path.c_str(), &ro_db,
@@ -2198,6 +2352,61 @@ void StorageManager::update_last_played(const std::string& track_id) {
     sqlite3_bind_text(stmt, 2, track_id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
+}
+
+bool StorageManager::record_listening_history(
+    const ListeningHistoryEntry& entry) {
+    const char* sql = R"(
+        INSERT INTO listening_history
+            (track_id, entry_id, source, started_at, played_ms, completed,
+             position_seconds)
+        VALUES (?, ?, ?, ?, ?, ?, ?);)";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(stmt, 1, entry.track_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, entry.entry_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, entry.source.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 4, entry.started_at);
+    sqlite3_bind_int64(stmt, 5, entry.played_ms);
+    sqlite3_bind_int(stmt, 6, entry.completed ? 1 : 0);
+    sqlite3_bind_double(stmt, 7, entry.position_seconds);
+    int rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE;
+}
+
+std::vector<StorageManager::ListeningHistoryEntry>
+StorageManager::get_recent_listening_history(int limit) const {
+    std::vector<ListeningHistoryEntry> out;
+    if (limit <= 0) return out;
+    const char* sql = R"(
+        SELECT id, track_id, entry_id, source, started_at, played_ms,
+               completed, position_seconds
+        FROM listening_history
+        ORDER BY started_at DESC, id DESC
+        LIMIT ?;)";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    sqlite3_bind_int(stmt, 1, limit);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        ListeningHistoryEntry e;
+        e.id = sqlite3_column_int64(stmt, 0);
+        e.track_id =
+            reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+        e.entry_id =
+            reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+        e.source =
+            reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+        e.started_at = sqlite3_column_int64(stmt, 4);
+        e.played_ms = sqlite3_column_int64(stmt, 5);
+        e.completed = sqlite3_column_int(stmt, 6) != 0;
+        e.position_seconds = sqlite3_column_double(stmt, 7);
+        out.push_back(std::move(e));
+    }
+    sqlite3_finalize(stmt);
+    return out;
 }
 
 bool StorageManager::begin_transaction() {

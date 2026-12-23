@@ -81,6 +81,9 @@ public:
     TrackRow& operator=(const TrackRow&) = delete;
 
     GtkWidget* get_widget() const { return widget_.get(); }
+    GtkWidget* get_title_label() const { return title_label_.get(); }
+    GtkWidget* get_artist_label() const { return artist_label_.get(); }
+    GtkWidget* get_album_label() const { return album_label_.get(); }
 
     void set_play_callback(PlayCallback cb) { play_cb_ = std::move(cb); }
     void set_like_callback(LikeCallback cb) { like_cb_ = std::move(cb); }
@@ -117,6 +120,7 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> duration_label_;
     std::unique_ptr<GtkWidget, WidgetDeleter> play_count_label_;
     std::unique_ptr<GtkWidget, WidgetDeleter> like_button_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> source_badge_;  // Cloud indicator for remote tracks
 
     MainWindow* main_window_;
     Track track_;
@@ -129,6 +133,7 @@ private:
     bool liked_ = false;
     gint64 last_like_press_time_ = 0;
     gint64 last_row_play_time_ = 0;
+    bool gesture_triggered_ = false;  // Guard against double-play from gesture + activate
     static std::unordered_set<TrackRow*> live_rows_;
     static void on_widget_destroyed(gpointer data);
 

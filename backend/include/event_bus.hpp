@@ -53,6 +53,12 @@ struct ErrorEvent {
 };
 
 struct QueueMutation {};
+// [NEW] Remote subsystem events (spec Section 10).
+struct RemoteCatalogueState { std::string revision; bool ready = false; std::string error; };
+struct RemoteAuthState { bool authenticated = false; bool needs_reauth = false; std::string method; };
+struct RemoteLoadState { uint64_t request_id = 0; int state = 0; std::string error; };
+struct RemoteTransferProgress { std::string sha256; uint64_t bytes = 0; uint64_t total = 0; };
+struct RemoteAvailability { std::string queue_entry_id; bool available = false; };
 struct ScanFinished {
     bool success = false;
     bool cancelled = false;
@@ -72,6 +78,11 @@ using EventPayload = std::variant<
     TrackChange,
     ErrorEvent,
     QueueMutation,
+    RemoteCatalogueState,
+    RemoteAuthState,
+    RemoteLoadState,
+    RemoteTransferProgress,
+    RemoteAvailability,
     ScanFinished,
     PlayerAppeared,
     PlayerDisappeared,

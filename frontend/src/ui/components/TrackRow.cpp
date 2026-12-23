@@ -488,6 +488,25 @@ void TrackRow::setup_ui() {
                                 equalizer_->get_widget());
         gtk_overlay_set_measure_overlay(GTK_OVERLAY(artwork_stack),
                                         equalizer_->get_widget(), FALSE);
+
+        // Cloud source badge: remote tracks carry "remote:"-prefixed IDs.
+        // Derived here (no Track struct change) to keep the UI layer thin.
+        if (track_.id.rfind("remote:", 0) == 0) {
+            source_badge_.reset(gtk_label_new("☁"));
+            g_object_ref_sink(source_badge_.get());
+            gtk_widget_add_css_class(source_badge_.get(),
+                                     "track-row-source-badge");
+            gtk_widget_set_valign(source_badge_.get(), GTK_ALIGN_END);
+            gtk_widget_set_halign(source_badge_.get(), GTK_ALIGN_END);
+            gtk_widget_set_margin_end(source_badge_.get(), 4);
+            gtk_widget_set_margin_bottom(source_badge_.get(), 4);
+            gtk_widget_set_visible(source_badge_.get(), TRUE);
+            gtk_overlay_add_overlay(GTK_OVERLAY(artwork_stack),
+                                    source_badge_.get());
+            gtk_overlay_set_measure_overlay(GTK_OVERLAY(artwork_stack),
+                                            source_badge_.get(), FALSE);
+        }
+
         gtk_box_append(GTK_BOX(box), artwork_stack);
     }
 
@@ -774,6 +793,11 @@ void TrackRow::on_row_activated(GtkListBoxRow* row, gpointer user_data) {
     // gesture, must not trigger a second playback.
     if (g_get_monotonic_time() - self->last_like_press_time_ < 300000) return;
     if (g_get_monotonic_time() - self->last_row_play_time_ < 300000) return;
+    // If gesture already handled this click, don't double-fire.
+    if (self->gesture_triggered_) {
+        self->gesture_triggered_ = false;
+        return;
+    }
     if (self->play_cb_) self->play_cb_(self->track_);
 }
 
@@ -801,6 +825,8 @@ gboolean TrackRow::on_released(GtkGestureClick* gesture, int n_press,
     if (g_get_monotonic_time() - self->last_like_press_time_ < 300000) {
         return FALSE;
     }
+    // Mark that gesture handled this click; prevents on_row_activated from double-firing.
+    self->gesture_triggered_ = true;
     self->last_row_play_time_ = g_get_monotonic_time();
     if (self->play_cb_) self->play_cb_(self->track_);
     return FALSE;

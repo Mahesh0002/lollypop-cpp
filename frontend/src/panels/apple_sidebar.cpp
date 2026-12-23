@@ -42,6 +42,7 @@ std::string sidebar_page_for(const std::string& page_id) {
     if (page_id == "playlist_detail" || page_id == "playlist") return "playlists";
     if (page_id == "favourites" || page_id == "favorite_albums") return "favorites";
     if (page_id == "liked_music") return "liked";
+    if (page_id == "bluetooth") return "mobile";  // legacy alias
     return page_id;
 }
 
@@ -59,7 +60,15 @@ AppleSidebar::AppleSidebar(MainWindow* main_window)
     : main_window_(main_window) {
     setup_ui();
     create_rows();
-    set_active_item_visual("home");
+    // MiddleLibrary is created first and may already sit on a non-home page
+    // (LOLLYPOP_START_PAGE) before its page-change callback is registered.
+    const char* initial = "home";
+    std::string initial_page;
+    if (main_window_ && main_window_->get_middle_library()) {
+        initial_page = main_window_->get_middle_library()->active_page();
+        if (!initial_page.empty()) initial = initial_page.c_str();
+    }
+    set_active_item_visual(initial);
 }
 
 AppleSidebar::~AppleSidebar() = default;
@@ -197,7 +206,50 @@ void AppleSidebar::create_rows() {
         ++row;
     }
 
+    create_mobile_row();
     create_appearance_row();
+}
+
+void AppleSidebar::create_mobile_row() {
+    // Pinned directly above Appearance: opens the Mobile page showing
+    // media playing on a connected device (KDE Connect / MPRIS bridge).
+    mobile_button_ = gtk_button_new();
+    gtk_button_set_has_frame(GTK_BUTTON(mobile_button_), FALSE);
+    gtk_widget_add_css_class(mobile_button_, "apple-nav-row");
+    gtk_widget_set_hexpand(mobile_button_, TRUE);
+    gtk_widget_set_vexpand(mobile_button_, FALSE);
+    gtk_widget_set_halign(mobile_button_, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(mobile_button_, GTK_ALIGN_CENTER);
+    gtk_widget_set_tooltip_text(mobile_button_,
+                                "Media playing on your connected device");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(mobile_button_),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "Mobile remote player", -1);
+    g_signal_connect(mobile_button_, "clicked",
+                     G_CALLBACK(on_mobile_clicked), this);
+
+    GtkWidget* content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_hexpand(content, TRUE);
+    gtk_widget_set_valign(content, GTK_ALIGN_CENTER);
+
+    GtkWidget* icon_slot = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(icon_slot, "apple-icon-slot");
+    gtk_widget_set_margin_start(icon_slot, 5);
+    gtk_widget_set_margin_end(icon_slot, 5);
+    gtk_widget_set_halign(icon_slot, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(icon_slot, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(icon_slot), create_icon("phone-symbolic"));
+
+    GtkWidget* label = gtk_label_new("Mobile");
+    gtk_widget_add_css_class(label, "apple-nav-label");
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
+    gtk_widget_set_hexpand(label, TRUE);
+    gtk_widget_set_margin_start(label, 6);
+    gtk_box_append(GTK_BOX(content), icon_slot);
+    gtk_box_append(GTK_BOX(content), label);
+    gtk_button_set_child(GTK_BUTTON(mobile_button_), content);
+    gtk_widget_set_visible(mobile_button_, TRUE);
+    gtk_box_append(GTK_BOX(bottom_), mobile_button_);
 }
 
 void AppleSidebar::create_appearance_row() {
@@ -338,6 +390,13 @@ void AppleSidebar::update_active_state() {
             gtk_widget_remove_css_class(item.button, "active");
         }
     }
+    if (mobile_button_) {
+        if (active_id_ == "mobile") {
+            gtk_widget_add_css_class(mobile_button_, "active");
+        } else {
+            gtk_widget_remove_css_class(mobile_button_, "active");
+        }
+    }
 }
 
 void AppleSidebar::on_back_clicked(GtkButton*, gpointer user_data) {
@@ -348,6 +407,11 @@ void AppleSidebar::on_back_clicked(GtkButton*, gpointer user_data) {
         }
     }
     self->set_active_item("home");
+}
+
+void AppleSidebar::on_mobile_clicked(GtkButton*, gpointer user_data) {
+    auto* self = static_cast<AppleSidebar*>(user_data);
+    self->set_active_item("mobile");
 }
 
 void AppleSidebar::on_nav_clicked(GtkButton* button, gpointer user_data) {

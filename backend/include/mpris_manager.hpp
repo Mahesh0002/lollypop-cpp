@@ -13,6 +13,15 @@
 
 namespace lollypop {
 
+struct MprisTrackEntry {
+    std::string id;           // mpris:trackid (object path)
+    std::string title;
+    std::string artist;
+    std::string album;
+    std::string art_url;
+    double duration = 0.0;    // seconds
+};
+
 struct MprisPlayerInfo {
     std::string identity;
     std::string desktop_entry;
@@ -80,6 +89,13 @@ public:
     void stop();
     void next();
     void previous();
+    // TrackList interface (org.mpris.MediaPlayer2.TrackList), when the
+    // active player implements it. Empty/false otherwise (most remote
+    // players, incl. KDE Connect's bridge, do not expose a queue).
+    bool active_supports_tracklist() const;
+    std::vector<MprisTrackEntry> get_active_tracklist() const;
+    bool goto_track(const std::string& track_id);
+
     // Absolute seek via MPRIS SetPosition(track_id, position_us).
     void seek(double position_seconds);
     // Relative seek via MPRIS Seek(offset_us).

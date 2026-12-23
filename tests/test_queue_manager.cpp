@@ -22,7 +22,7 @@ protected:
 TEST_F(QueueManagerTest, SetQueueAndIndex) {
     qm.set_queue({"a", "b", "c"}, 1);
     EXPECT_EQ(qm.current_index(), 1u);
-    EXPECT_EQ(qm.queue().size(), 3u);
+    EXPECT_EQ(qm.entries().size(), 3u);
     EXPECT_FALSE(qm.is_empty());
 }
 
@@ -186,7 +186,7 @@ TEST_F(QueueManagerTest, PlaybackOrderFollowsShufflePermutation) {
     // Playback follows the displayed order: the first Next is the second row.
     const auto next = qm.next_index();
     ASSERT_TRUE(next.has_value());
-    EXPECT_EQ(qm.queue()[*next], shuffled[1]);
+    EXPECT_EQ(qm.track_id_at(*next), shuffled[1]);
 
     // Turning shuffle off restores the normal queue order.
     qm.set_shuffle(false);
@@ -198,18 +198,18 @@ TEST_F(QueueManagerTest, EnqueuePlayNext) {
     qm.enqueue("next1", true);  // Play next
     qm.enqueue("next2", true);  // Play next (goes after next1)
 
-    // "next2" should be played before "next1" (LIFO within play-next)
+    // "next1" is played before "next2" (FIFO within play-next).
     auto next = qm.next_index();
     ASSERT_TRUE(next.has_value());
     // After current (index 0), play-next items come first
-    EXPECT_EQ(*next, 1u);  // next2 inserted at index 1
+    EXPECT_EQ(*next, 1u);  // next1 inserted at index 1
 }
 
 TEST_F(QueueManagerTest, EnqueueRegular) {
     qm.set_queue({"a", "b"}, 0);
     qm.enqueue("c", false);  // Append to end
 
-    EXPECT_EQ(qm.queue().size(), 3u);
+    EXPECT_EQ(qm.entries().size(), 3u);
 }
 
 TEST_F(QueueManagerTest, RemoveCurrent) {
@@ -219,7 +219,7 @@ TEST_F(QueueManagerTest, RemoveCurrent) {
     // After removing current at index 1, cursor should move to index 1
     // (which is now "c")
     EXPECT_EQ(qm.current_index(), 1u);
-    EXPECT_EQ(qm.queue().size(), 2u);
+    EXPECT_EQ(qm.entries().size(), 2u);
 }
 
 TEST_F(QueueManagerTest, RemoveBeforeCursor) {
@@ -227,14 +227,14 @@ TEST_F(QueueManagerTest, RemoveBeforeCursor) {
     qm.remove(0);  // Remove "a" before cursor
 
     EXPECT_EQ(qm.current_index(), 1u);  // Cursor decremented
-    EXPECT_EQ(qm.queue().size(), 2u);
+    EXPECT_EQ(qm.entries().size(), 2u);
 }
 
 TEST_F(QueueManagerTest, MoveItem) {
     qm.set_queue({"a", "b", "c", "d"}, 0);
     qm.move(3, 0);  // Move "d" to front
 
-    EXPECT_EQ(qm.queue()[0], "d");
+    EXPECT_EQ(qm.track_id_at(0), "d");
     EXPECT_EQ(qm.current_index(), 1u);  // Cursor follows moved item
 }
 
@@ -257,8 +257,64 @@ TEST_F(QueueManagerTest, Clear) {
 TEST_F(QueueManagerTest, DuplicateEntries) {
     // Same track can appear multiple times
     qm.set_queue({"a", "a", "b"}, 0);
-    EXPECT_EQ(qm.queue().size(), 3u);
+    EXPECT_EQ(qm.entries().size(), 3u);
     EXPECT_TRUE(qm.validate_index(1));
+}
+
+TEST_F(QueueManagerTest, EnqueueReturnsUniqueEntryIds) {
+    qm.set_queue({"a", "b"}, 0);
+    std::string id1 = qm.enqueue("a", false);  // duplicate track
+    std::string id2 = qm.enqueue("a", false);  // same track again
+    EXPECT_FALSE(id1.empty());
+    EXPECT_FALSE(id2.empty());
+    EXPECT_NE(id1, id2);  // distinct occurrences get distinct ids
+    EXPECT_EQ(qm.entries().size(), 4u);
+    EXPECT_EQ(qm.track_id_at(2), "a");
+    EXPECT_EQ(qm.track_id_at(3), "a");
+}
+
+TEST_F(QueueManagerTest, RemoveEntryByEntryId) {
+    qm.set_queue({"a", "a", "b"}, 0);
+    std::string first_a_id = qm.entry_id_at(0);
+    std::string second_a_id = qm.entry_id_at(1);
+    EXPECT_NE(first_a_id, second_a_id);
+
+    // Remove the second occurrence of "a" only.
+    EXPECT_TRUE(qm.remove_entry(second_a_id));
+    EXPECT_EQ(qm.entries().size(), 2u);
+    EXPECT_EQ(qm.track_id_at(0), "a");
+    EXPECT_EQ(qm.track_id_at(1), "b");
+
+    // Removing the same entry_id again fails (already gone).
+    EXPECT_FALSE(qm.remove_entry(second_a_id));
+    // The first occurrence is still removable by its own id.
+    EXPECT_TRUE(qm.remove_entry(first_a_id));
+    EXPECT_EQ(qm.entries().size(), 1u);
+    EXPECT_EQ(qm.track_id_at(0), "b");
+}
+
+TEST_F(QueueManagerTest, EntryIdAccessors) {
+    qm.set_queue({"x", "y"}, 0);
+    EXPECT_EQ(qm.current_entry_id(), qm.entry_id_at(0));
+    EXPECT_EQ(qm.index_of(qm.entry_id_at(1)), 1u);
+    EXPECT_EQ(qm.index_of("nonexistent"), qm.entries().size()); // not found sentinel
+}
+
+TEST_F(QueueManagerTest, EnqueuePlayNextIsFifo) {
+    qm.set_queue({"a", "b", "c"}, 0);
+    qm.enqueue("next1", true);  // Play next
+    qm.enqueue("next2", true);  // Play next (after next1)
+
+    // "next1" is played first: Play Next drains FIFO.
+    auto next = qm.next_index();
+    ASSERT_TRUE(next.has_value());
+    EXPECT_EQ(*next, 1u);
+    EXPECT_EQ(qm.track_id_at(*next), "next1");
+
+    // Draining again yields next2 before the original queue tail.
+    next = qm.next_index();
+    ASSERT_TRUE(next.has_value());
+    EXPECT_EQ(qm.track_id_at(*next), "next2");
 }
 
 TEST_F(QueueManagerTest, ScalesTo5000Tracks) {
@@ -270,17 +326,17 @@ TEST_F(QueueManagerTest, ScalesTo5000Tracks) {
     }
 
     qm.set_queue(ids, 0);
-    ASSERT_EQ(qm.queue().size(), kCount);
+    ASSERT_EQ(qm.entries().size(), kCount);
     EXPECT_TRUE(qm.validate_index(kCount - 1));
     EXPECT_FALSE(qm.validate_index(kCount));
 
     qm.enqueue("extra", false);
-    ASSERT_EQ(qm.queue().size(), kCount + 1);
+    ASSERT_EQ(qm.entries().size(), kCount + 1);
     qm.move(kCount, kCount / 2);
-    EXPECT_EQ(qm.queue()[kCount / 2], "extra");
+    EXPECT_EQ(qm.track_id_at(kCount / 2), "extra");
 
     qm.remove(kCount / 2);
-    EXPECT_EQ(qm.queue().size(), kCount);
+    EXPECT_EQ(qm.entries().size(), kCount);
     const auto next = qm.next_index();
     ASSERT_TRUE(next.has_value());
     EXPECT_EQ(*next, 1u);

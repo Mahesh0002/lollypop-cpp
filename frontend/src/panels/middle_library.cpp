@@ -12,6 +12,7 @@
 
 #include "panels/middle_library.hpp"
 #include "main_window.hpp"
+#include "controller.hpp"
 #include "ui/pages/AlbumsPage.hpp"
 #include "ui/pages/ArtistsPage.hpp"
 #include "ui/pages/PlaylistsPage.hpp"
@@ -23,6 +24,7 @@
 #include "ui/pages/AlbumDetailPage.hpp"
 #include "ui/pages/ArtistDetailPage.hpp"
 #include "ui/pages/PlaylistDetailPage.hpp"
+#include "ui/pages/RemotePlayerPage.hpp"
 #include "ui/pages/SettingsPage.hpp"
 #include "ui/pages/SearchResultsPage.hpp"
 #include "ui/components/HomePage.hpp"
@@ -262,7 +264,10 @@ void MiddleLibrary::create_placeholder_pages() {
     navigate_to_page(start_page && *start_page ? start_page : "home", false);
 }
 
-void MiddleLibrary::ensure_page(const std::string& page_id) {
+void MiddleLibrary::ensure_page(const std::string& requested_id) {
+    const std::string normalized_id =
+        requested_id == "bluetooth" ? "mobile" : requested_id;
+    const std::string& page_id = normalized_id;
     if (page_id == "search") {
         ensure_search_page();
         return;
@@ -294,6 +299,8 @@ void MiddleLibrary::ensure_page(const std::string& page_id) {
         page = std::make_unique<PlaylistDetailPage>(main_window_, library_service_);
     } else if (page_id == "settings") {
         page = std::make_unique<SettingsPage>(main_window_, library_service_);
+    } else if (page_id == "mobile") {
+        page = std::make_unique<RemotePlayerPage>(main_window_, library_service_);
     }
 
     if (!page) return;
@@ -307,7 +314,13 @@ void MiddleLibrary::ensure_page(const std::string& page_id) {
 void MiddleLibrary::ensure_search_page() {
     if (pages_.find("search") != pages_.end()) return;
 
-    auto search_page = std::make_unique<SearchResultsPage>(main_window_, library_service_);
+    // Get backend controller for cloud library access
+    BackendController* backend = nullptr;
+    if (main_window_) {
+        backend = dynamic_cast<BackendController*>(main_window_->get_backend());
+    }
+
+    auto search_page = std::make_unique<SearchResultsPage>(main_window_, library_service_, backend);
     GtkWidget* sw = search_page->get_widget();
     safe_stack_add_named(GTK_STACK(stack_), sw, "search");
     pages_["search"] = std::move(search_page);
@@ -320,9 +333,12 @@ void MiddleLibrary::register_page(std::unique_ptr<LibraryPage> page) {
     pages_[page_id] = std::move(page);
 }
 
-void MiddleLibrary::navigate_to_page(const std::string& page_id,
+void MiddleLibrary::navigate_to_page(const std::string& requested_id,
                                      bool add_to_history,
                                      const std::string& param) {
+    const std::string normalized_id =
+        requested_id == "bluetooth" ? "mobile" : requested_id;
+    const std::string& page_id = normalized_id;
     ensure_page(page_id);
     if (pages_.find(page_id) == pages_.end()) return;
 
@@ -334,14 +350,13 @@ void MiddleLibrary::navigate_to_page(const std::string& page_id,
 
     if (add_to_history && active_page_id_ != page_id) {
         // Truncate forward history and record the full entry (page, params,
-        // scroll offset). The current scroll is captured as zero here; it is
-        // saved before Back/Forward moves away from a page.
+        // scroll offset). Save current scroll position for proper restoration.
         history_.resize(history_index_ + 1);
-        history_.push_back(HistoryEntry{page_id, param, 0.0});
+        history_.push_back(HistoryEntry{page_id, param, current_scroll()});
         history_index_ = history_.size() - 1;
     } else if (!add_to_history) {
         history_.clear();
-        history_.push_back(HistoryEntry{page_id, param, 0.0});
+        history_.push_back(HistoryEntry{page_id, param, current_scroll()});
         history_index_ = 0;
     } else {
         // Same page, different params (e.g. search query changed, another
@@ -355,6 +370,19 @@ void MiddleLibrary::navigate_to_page(const std::string& page_id,
     update_palette_for_active_page();
 
     if (page_change_cb_) page_change_cb_(page_id);
+
+    // Trigger search or cloud library load for the search page.
+    if (page_id == "search") {
+        if (auto it = pages_.find("search"); it != pages_.end()) {
+            if (auto* search = dynamic_cast<SearchResultsPage*>(it->second.get())) {
+                if (!param.empty()) {
+                    search->search(param);
+                } else {
+                    search->load_cloud_library();
+                }
+            }
+        }
+    }
 
     // Top-level navigation starts at the top; history restores its own
     // offset through apply_history_entry().
@@ -417,7 +445,9 @@ void MiddleLibrary::apply_history_entry(const HistoryEntry& entry,
     } else if (entry.page_id == "search") {
         if (auto* search = dynamic_cast<SearchResultsPage*>(it->second.get())) {
             if (!entry.param.empty()) {
-                search->search(entry.param, ++search_generation_);
+                search->search(entry.param);
+            } else {
+                search->load_cloud_library();
             }
         }
     }
@@ -452,44 +482,47 @@ void MiddleLibrary::update_sticky_header() {
         songs = dynamic_cast<SongsPage*>(it->second.get());
     }
 
+    SearchResultsPage* search = nullptr;
+    if (auto it = pages_.find("search"); it != pages_.end()) {
+        search = dynamic_cast<SearchResultsPage*>(it->second.get());
+    }
+
     GtkWidget* child = gtk_widget_get_first_child(sticky_header_);
-    const bool want_header =
-        active_page_id_ == "songs" && songs && songs->get_header_widget();
+
+    // Priority: Songs header > Search sticky header > None
+    bool want_header = false;
+    GtkWidget* header = nullptr;
+
+    if (active_page_id_ == "songs" && songs && songs->get_header_widget()) {
+        want_header = true;
+        header = songs->get_header_widget();
+    } else if (active_page_id_ == "search" && search && search->get_sticky_header()) {
+        want_header = true;
+        header = search->get_sticky_header(); // Returns sticky_header_ widget
+    }
 
     if (want_header) {
-        GtkWidget* header = songs->get_header_widget();
         if (gtk_widget_get_parent(header) != sticky_header_) {
-            // The header can still belong to the songs page when switching
-            // back to it. GTK requires an unparented child before append.
             if (GtkWidget* previous = gtk_widget_get_parent(header)) {
-                if (GTK_IS_WIDGET(previous) && GTK_IS_BOX(previous)) {
-                    gtk_box_remove(GTK_BOX(previous), header);
-                } else if (GTK_IS_WIDGET(header) && gtk_widget_get_parent(header)) {
-                    gtk_widget_unparent(header);
-                }
+                if (GTK_IS_BOX(previous)) gtk_box_remove(GTK_BOX(previous), header);
+                else gtk_widget_unparent(header);
             }
-            if (child && GTK_IS_WIDGET(child)) {
-                gtk_box_remove(GTK_BOX(sticky_header_), child);
-            }
+            if (child) gtk_box_remove(GTK_BOX(sticky_header_), child);
             gtk_box_append(GTK_BOX(sticky_header_), header);
         }
         gtk_widget_set_visible(sticky_header_, TRUE);
-        // Reserve exactly what the sticky header occupies. The height may
-        // still be zero before the first layout pass, so also re-apply it on
-        // an idle to keep rows from starting underneath the pinned bar.
         sync_sticky_header_margin();
-        g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
-                        apply_sticky_header_margin_idle, this, nullptr);
+        g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, apply_sticky_header_margin_idle, this, nullptr);
         return;
     }
 
-    if (child && GTK_IS_WIDGET(child)) {
+    if (child) {
         gtk_box_remove(GTK_BOX(sticky_header_), child);
         if (songs) songs->reattach_header();
+        if (search) search->reattach_sticky_header(); // Put back in search page
     }
     gtk_widget_set_visible(sticky_header_, FALSE);
-    gtk_widget_set_margin_top(content_box_,
-                              track_list_metrics::kStickyHeaderOffset);
+    gtk_widget_set_margin_top(content_box_, track_list_metrics::kStickyHeaderOffset);
 }
 
 void MiddleLibrary::refresh_active_page() {
