@@ -54,8 +54,9 @@ struct RamCacheStats {
 
 class RemoteMediaRamCache {
 public:
-    // Hard cap: 200 MiB = 209,715,200 bytes (spec 7.1).
-    static constexpr uint64_t kDefaultLimitBytes = 209715200ULL;
+    // Default cap: 64 MiB. Keeps memory bounded while allowing enough headroom
+    // for smooth streaming (256 chunks * 256 KiB).
+    static constexpr uint64_t kDefaultLimitBytes = 64ULL * 1024 * 1024;
 
     // Fixed chunk size (spec 7.x): 256 KiB chunks. Tunable constant.
     static constexpr size_t kDefaultChunkSize = 256 * 1024;

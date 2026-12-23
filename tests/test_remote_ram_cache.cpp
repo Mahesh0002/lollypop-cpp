@@ -112,9 +112,9 @@ TEST_F(RamCacheTest, StatsAreMonotonic) {
     EXPECT_GE(s2.chunks_cached, s1.chunks_cached);
 }
 
-TEST_F(RamCacheTest, DefaultLimitIs200MiB) {
+TEST_F(RamCacheTest, DefaultLimitIs64MiB) {
     RemoteMediaRamCache default_cache;
-    EXPECT_EQ(default_cache.limit_bytes(), 209715200ULL);
+    EXPECT_EQ(default_cache.limit_bytes(), 64ULL * 1024 * 1024);
 }
 
 int main(int argc, char** argv) {

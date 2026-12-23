@@ -228,12 +228,12 @@ TEST(Catalogue, SnapshotActivationAndDeferredDeletion) {
     fs::remove_all(dir, ec);
 }
 
-TEST(StorageAssociation, V8RoundTrip) {
+TEST(StorageAssociation, V9RoundTrip) {
     auto dir = make_temp_dir("assoc");
     auto dbpath = (dir / "library.db").string();
     StorageManager storage;
     ASSERT_TRUE(storage.initialize(dbpath));
-    EXPECT_EQ(storage.get_schema_version(), 8);
+    EXPECT_EQ(storage.get_schema_version(), 9);
     Track track;
     track.id = "local-1";
     track.title = "Local Song";

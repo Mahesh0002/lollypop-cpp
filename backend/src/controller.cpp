@@ -328,8 +328,8 @@ bool BackendController::initialize() {
             std::cerr << "BackendController: Failed to initialize disk cache" << std::endl;
         }
 
-        // Bounded 200 MiB RAM stream cache.
-        remote_ram_cache_ = std::make_unique<RemoteMediaRamCache>();
+        // Bounded RAM stream cache for active remote playback.
+        remote_ram_cache_ = std::make_unique<RemoteMediaRamCache>(64ULL * 1024 * 1024);
 
         // HTTP transport must allow the repository endpoint and its CDN
         // redirect hosts (HF bucket URLs 302 to *.hf.co CDN). An empty

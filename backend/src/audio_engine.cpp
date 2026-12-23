@@ -513,7 +513,7 @@ void AudioEngine::Impl::push_cached_chunk() {
         }
         // Trigger prefetch of next chunks for smooth streaming
         if (current) {
-            source->prefetch_next_chunks(cloud_position_, 4);
+            source->prefetch_next_chunks(cloud_position_, 2);
         }
         if (current && result.eof) {
             g_signal_emit_by_name(appsrc, "end-of-stream", nullptr);

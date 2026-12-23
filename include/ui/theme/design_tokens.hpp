@@ -277,14 +277,14 @@ enum class PaletteVariant {
 inline void append_scheme_tokens(std::ostringstream& css, bool dark,
                                  Rgb accent, PaletteVariant variant) {
     // Variant palettes (user-requested Sequoia notch palettes + options)
-    // Deep Slate / requested set (default-ish): bg #1E2632, surface #262F3C, elevated #2C3644, fg #EEF0F3, fg2 #A9B6C8, fg3 #7E8CA0
-    const NamedColor deep_slate_dark_colors[] = {
+    // Deep Slate / requested set (default-ish): bg #1E2632, surface #262F3C, elevated #2C3644, fg #FFFFFF, fg2 #A9B6C8, fg3 #94A2B4
+    const NamedColor dark_colors[] = {
         {"--surface-app", rgb_from_hex("#1E2632")},
         {"--surface-sidebar", rgb_from_hex("#262F3C")},
         {"--surface-panel", rgb_from_hex("#262F3C")},
         {"--surface-elevated", rgb_from_hex("#2C3644")},
         {"--surface-raised", rgb_from_hex("#2C3644")},
-        {"--text-primary", rgb_from_hex("#EEF0F3")},
+        {"--text-primary", rgb_from_hex("#FFFFFF")},
         {"--text-secondary", rgb_from_hex("#A9B6C8")},
         {"--text-tertiary", rgb_from_hex("#94A2B4")},
         {"--text-quaternary", rgb_from_hex("#6E7C90")},
@@ -295,9 +295,9 @@ inline void append_scheme_tokens(std::ostringstream& css, bool dark,
         {"--warning", rgb_from_hex("#FF9F0A")},
         {"--error", rgb_from_hex("#FF453A")},
         {"--info", rgb_from_hex("#8FA3BA")},
-        {"--scrim-text", rgb_from_hex("#EEF0F3")},
+        {"--scrim-text", rgb_from_hex("#FFFFFF")},
     };
-    const NamedColor deep_slate_light_colors[] = {
+    const NamedColor light_colors[] = {
         {"--surface-app", rgb_from_hex("#EEF0F3")},
         {"--surface-sidebar", rgb_from_hex("#E6E9EE")},
         {"--surface-panel", rgb_from_hex("#FFFFFF")},
@@ -305,7 +305,7 @@ inline void append_scheme_tokens(std::ostringstream& css, bool dark,
         {"--surface-raised", rgb_from_hex("#F4F6F8")},
         {"--text-primary", rgb_from_hex("#1E2632")},
         {"--text-secondary", rgb_from_hex("#4B5A6D")},
-        {"--text-tertiary", rgb_from_hex("#5F6E80")},
+        {"--text-tertiary", rgb_from_hex("#262626")},
         {"--text-quaternary", rgb_from_hex("#8A98A8")},
         {"--text-disabled", rgb_from_hex("#A0AAB8")},
         {"--border-subtle", rgb_from_hex("#1E2632")},
@@ -405,8 +405,8 @@ inline void append_scheme_tokens(std::ostringstream& css, bool dark,
         colors_count = sizeof(midnight_dark_colors) / sizeof(midnight_dark_colors[0]);
     } else {
         // Default -> Deep Slate requested as default palette
-        colors_arr = dark ? deep_slate_dark_colors : deep_slate_light_colors;
-        colors_count = sizeof(deep_slate_dark_colors) / sizeof(deep_slate_dark_colors[0]);
+        colors_arr = dark ? dark_colors : light_colors;
+        colors_count = sizeof(dark_colors) / sizeof(dark_colors[0]);
     }
     for (std::size_t i = 0; i < colors_count; ++i) {
         css << "  " << colors_arr[i].name << ": " << hex_from_rgb(colors_arr[i].value) << ";\n";
