@@ -345,6 +345,9 @@ private:
 
     // Cloud Library
 
+    // Header expansion
+    void update_header_expansion();
+
     // Search Logic
     void on_search_activated();
     void on_search_changed();

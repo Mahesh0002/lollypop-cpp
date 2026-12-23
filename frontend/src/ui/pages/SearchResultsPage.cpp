@@ -208,25 +208,25 @@ void SearchResultsPage::setup_ui() {
 
     gtk_box_append(GTK_BOX(sticky_header_.get()), search_row);
 
-    // --- Filter Chips Row (Local / Cloud / Genres) ---
+    // --- Filter Chips Row (Local / Cloud / Genres) - initially hidden, shown on hover ---
     filter_chips_box_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8));
     g_object_ref_sink(filter_chips_box_.get());
     gtk_widget_add_css_class(filter_chips_box_.get(), "search-filter-chips");
     gtk_widget_set_margin_start(filter_chips_box_.get(), 24);
     gtk_widget_set_margin_end(filter_chips_box_.get(), 24);
     gtk_widget_set_margin_bottom(filter_chips_box_.get(), 8);
-    gtk_widget_set_visible(filter_chips_box_.get(), TRUE);
+    gtk_widget_set_visible(filter_chips_box_.get(), FALSE);  // Hidden by default
     setup_filter_chips();
     gtk_box_append(GTK_BOX(sticky_header_.get()), filter_chips_box_.get());
 
-    // --- Scope Pills Row ---
+    // --- Scope Pills Row - initially hidden, shown on hover ---
     scope_pills_box_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6));
     g_object_ref_sink(scope_pills_box_.get());
     gtk_widget_add_css_class(scope_pills_box_.get(), "search-scope-pills");
     gtk_widget_set_margin_start(scope_pills_box_.get(), 24);
     gtk_widget_set_margin_end(scope_pills_box_.get(), 24);
     gtk_widget_set_margin_bottom(scope_pills_box_.get(), 8);
-    gtk_widget_set_visible(scope_pills_box_.get(), TRUE);
+    gtk_widget_set_visible(scope_pills_box_.get(), FALSE);  // Hidden by default
     setup_scope_pills();
     gtk_box_append(GTK_BOX(sticky_header_.get()), scope_pills_box_.get());
 
@@ -733,6 +733,12 @@ void SearchResultsPage::clear_section(SearchSectionType type) {
 // SEARCH ENTRY & RECENT QUERIES
 // ============================================================================
 
+void SearchResultsPage::update_header_expansion() {
+    bool expanded = is_searching_ || !current_query_.empty() || cloud_browse_mode_;
+    if (filter_chips_box_) gtk_widget_set_visible(filter_chips_box_.get(), expanded);
+    if (scope_pills_box_) gtk_widget_set_visible(scope_pills_box_.get(), expanded);
+}
+
 void SearchResultsPage::on_search_changed() {
     cancel_debounce();
 
@@ -743,6 +749,7 @@ void SearchResultsPage::on_search_changed() {
     gtk_entry_set_progress_pulse_step(GTK_ENTRY(search_entry_.get()), 0.1);
     is_searching_ = true;
     gtk_entry_progress_pulse(GTK_ENTRY(search_entry_.get()));
+    update_header_expansion();
 
     debounce_source_id_ = g_timeout_add(250, [](gpointer data) -> gboolean {
         auto* self = static_cast<SearchResultsPage*>(data);
@@ -776,6 +783,9 @@ void SearchResultsPage::on_search_activated() {
 
     // Push history
     push_history(query, config_.scope, 0.0);
+
+    // Update header expansion (show chips/pills when searching)
+    update_header_expansion();
 
     // Execute search
     search(query);
@@ -2080,6 +2090,9 @@ void SearchResultsPage::apply_sectioned_results_enhanced(uint64_t generation, st
 
     // Push history with scroll
     push_history(current_query_, config_.scope, 0.0);
+    
+    // Keep header expanded when there are results
+    update_header_expansion();
 }
 
 // ============================================================================
@@ -2514,6 +2527,11 @@ void SearchResultsPage::show_cloud_empty_state(const std::string& message) {
         gtk_label_set_text(GTK_LABEL(empty_desc_.get()), message.c_str());
     }
     set_content(empty_state_.get());
+    
+    // Collapse header when showing cloud empty state
+    is_searching_ = false;
+    cloud_browse_mode_ = false;
+    update_header_expansion();
 }
 
 // ============================================================================
@@ -3005,6 +3023,10 @@ void SearchResultsPage::show_empty_state(const std::string& message) {
         gtk_label_set_text(GTK_LABEL(empty_desc_.get()), message.c_str());
     }
     set_content(empty_state_.get());
+    
+    // Collapse header when showing empty state (no results)
+    is_searching_ = false;
+    update_header_expansion();
 }
 
 void SearchResultsPage::handle_scroll(GtkAdjustment* /*adjustment*/) {

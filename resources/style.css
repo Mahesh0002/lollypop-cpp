@@ -2244,7 +2244,22 @@ scrollbar button {
 }
 
 .search-filter-chips {
-    /* Local/Cloud/Genres chips */
+    /* Local/Cloud/Genres chips - expand/collapse on hover */
+    overflow: hidden;
+    max-height: 0;
+    opacity: 0;
+    margin-top: 0;
+    margin-bottom: 0;
+    transition: max-height var(--motion-medium), opacity var(--motion-fast), margin var(--motion-medium);
+}
+
+.search-sticky-header:hover .search-filter-chips,
+.search-sticky-header:focus-within .search-filter-chips,
+.search-filter-chips.expanded {
+    max-height: 48px;
+    opacity: 1;
+    margin-top: 8px;
+    margin-bottom: 8px;
 }
 
 .search-filter-chip {
@@ -2269,7 +2284,23 @@ scrollbar button {
 }
 
 .search-scope-pills {
-    /* All/Songs/Albums/Artists pills */
+    /* All/Songs/Albums/Artists pills - expand/collapse on hover */
+    overflow: hidden;
+    max-height: 0;
+    opacity: 0;
+    margin-top: 0;
+    margin-bottom: 0;
+    transition: max-height var(--motion-medium), opacity var(--motion-fast), margin var(--motion-medium);
+}
+
+.search-sticky-header:hover .search-scope-pills,
+.search-sticky-header:focus-within .search-scope-pills,
+.search-scope-pills.expanded {
+    max-height: 48px;
+    opacity: 1;
+    margin-top: 4px;
+    margin-bottom: 8px;
+}
 }
 
 .search-scope-pill {
