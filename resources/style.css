@@ -2251,27 +2251,8 @@ scrollbar button {
 }
 
 .search-filter-chips {
-    /* Local/Cloud/Genres chips - expand/collapse */
-    overflow: hidden;
-    max-height: 0;
-    opacity: 0;
-    margin-top: 0;
-    margin-bottom: 0;
-    transform: translateY(-4px);
-    transition: max-height 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
-                opacity 180ms ease,
-                margin 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
-                transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.search-sticky-header:hover .search-filter-chips,
-.search-sticky-header:focus-within .search-filter-chips,
-.search-sticky-header.search-header-expanded .search-filter-chips {
-    max-height: 56px;
-    opacity: 1;
     margin-top: 8px;
     margin-bottom: 8px;
-    transform: translateY(0);
 }
 
 .search-filter-chip {
@@ -2296,27 +2277,8 @@ scrollbar button {
 }
 
 .search-scope-pills {
-    /* All/Songs/Albums/Artists/Playlists/Genres pills - expand/collapse */
-    overflow: hidden;
-    max-height: 0;
-    opacity: 0;
-    margin-top: 0;
-    margin-bottom: 0;
-    transform: translateY(-4px);
-    transition: max-height 240ms cubic-bezier(0.2, 0.8, 0.2, 1),
-                opacity 180ms ease,
-                margin 240ms cubic-bezier(0.2, 0.8, 0.2, 1),
-                transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.search-sticky-header:hover .search-scope-pills,
-.search-sticky-header:focus-within .search-scope-pills,
-.search-sticky-header.search-header-expanded .search-scope-pills {
-    max-height: 56px;
-    opacity: 1;
     margin-top: 4px;
     margin-bottom: 8px;
-    transform: translateY(0);
 }
 
 .search-scope-pill {

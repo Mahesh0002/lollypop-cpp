@@ -208,27 +208,45 @@ void SearchResultsPage::setup_ui() {
 
     gtk_box_append(GTK_BOX(sticky_header_.get()), search_row);
 
-    // --- Filter Chips Row (Local / Cloud / Genres) - initially hidden, shown on hover ---
+    // --- Filter Chips Row (Local / Cloud / Genres) - revealed on hover/active ---
     filter_chips_box_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8));
     g_object_ref_sink(filter_chips_box_.get());
     gtk_widget_add_css_class(filter_chips_box_.get(), "search-filter-chips");
     gtk_widget_set_margin_start(filter_chips_box_.get(), 24);
     gtk_widget_set_margin_end(filter_chips_box_.get(), 24);
     gtk_widget_set_margin_bottom(filter_chips_box_.get(), 8);
-    gtk_widget_set_visible(filter_chips_box_.get(), FALSE);  // Hidden by default
+    gtk_widget_set_visible(filter_chips_box_.get(), TRUE);
     setup_filter_chips();
-    gtk_box_append(GTK_BOX(sticky_header_.get()), filter_chips_box_.get());
+    {
+        GtkWidget* rev = gtk_revealer_new();
+        gtk_revealer_set_transition_type(GTK_REVEALER(rev), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+        gtk_revealer_set_transition_duration(GTK_REVEALER(rev), 220);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(rev), FALSE);
+        gtk_revealer_set_child(GTK_REVEALER(rev), filter_chips_box_.get());
+        gtk_widget_set_visible(rev, TRUE);
+        g_object_set_data(G_OBJECT(sticky_header_.get()), "filter-revealer", rev);
+        gtk_box_append(GTK_BOX(sticky_header_.get()), rev);
+    }
 
-    // --- Scope Pills Row - initially hidden, shown on hover ---
+    // --- Scope Pills Row - revealed on hover/active ---
     scope_pills_box_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6));
     g_object_ref_sink(scope_pills_box_.get());
     gtk_widget_add_css_class(scope_pills_box_.get(), "search-scope-pills");
     gtk_widget_set_margin_start(scope_pills_box_.get(), 24);
     gtk_widget_set_margin_end(scope_pills_box_.get(), 24);
     gtk_widget_set_margin_bottom(scope_pills_box_.get(), 8);
-    gtk_widget_set_visible(scope_pills_box_.get(), FALSE);  // Hidden by default
+    gtk_widget_set_visible(scope_pills_box_.get(), TRUE);
     setup_scope_pills();
-    gtk_box_append(GTK_BOX(sticky_header_.get()), scope_pills_box_.get());
+    {
+        GtkWidget* rev = gtk_revealer_new();
+        gtk_revealer_set_transition_type(GTK_REVEALER(rev), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+        gtk_revealer_set_transition_duration(GTK_REVEALER(rev), 240);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(rev), FALSE);
+        gtk_revealer_set_child(GTK_REVEALER(rev), scope_pills_box_.get());
+        gtk_widget_set_visible(rev, TRUE);
+        g_object_set_data(G_OBJECT(sticky_header_.get()), "scope-revealer", rev);
+        gtk_box_append(GTK_BOX(sticky_header_.get()), rev);
+    }
 
     // --- Query Label (shows "Results for 'query'") ---
     query_label_.reset(gtk_label_new(""));
@@ -249,6 +267,25 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_margin_bottom(progress_wave_container_.get(), 8);
     gtk_widget_set_visible(progress_wave_container_.get(), FALSE);
     gtk_box_append(GTK_BOX(sticky_header_.get()), progress_wave_container_.get());
+
+    // Hover reveal (when not already expanded by active search/state)
+    {
+        GtkEventController* motion = gtk_event_controller_motion_new();
+        g_signal_connect(motion, "enter", G_CALLBACK(+[](GtkEventControllerMotion*, double, double, gpointer ud) {
+            auto* self = static_cast<SearchResultsPage*>(ud);
+            if (self->sticky_header_) {
+                auto* fr = GTK_REVEALER(g_object_get_data(G_OBJECT(self->sticky_header_.get()), "filter-revealer"));
+                auto* sr = GTK_REVEALER(g_object_get_data(G_OBJECT(self->sticky_header_.get()), "scope-revealer"));
+                if (fr) gtk_revealer_set_reveal_child(fr, TRUE);
+                if (sr) gtk_revealer_set_reveal_child(sr, TRUE);
+            }
+        }), this);
+        g_signal_connect(motion, "leave", G_CALLBACK(+[](GtkEventControllerMotion*, gpointer ud) {
+            auto* self = static_cast<SearchResultsPage*>(ud);
+            self->update_header_expansion(); // collapse unless state requires expansion
+        }), this);
+        gtk_widget_add_controller(sticky_header_.get(), motion);
+    }
 
     // ============================================================
     // CONTENT AREA (GtkStack for scope pages)
@@ -739,10 +776,11 @@ void SearchResultsPage::update_header_expansion() {
     if (sticky_header_) {
         if (expanded) gtk_widget_add_css_class(sticky_header_.get(), "search-header-expanded");
         else gtk_widget_remove_css_class(sticky_header_.get(), "search-header-expanded");
+        auto* fr = GTK_REVEALER(g_object_get_data(G_OBJECT(sticky_header_.get()), "filter-revealer"));
+        auto* sr = GTK_REVEALER(g_object_get_data(G_OBJECT(sticky_header_.get()), "scope-revealer"));
+        if (fr) gtk_revealer_set_reveal_child(fr, expanded);
+        if (sr) gtk_revealer_set_reveal_child(sr, expanded);
     }
-    // Keep widgets mapped so CSS transitions can animate; visibility is driven by CSS.
-    if (filter_chips_box_) gtk_widget_set_visible(filter_chips_box_.get(), TRUE);
-    if (scope_pills_box_) gtk_widget_set_visible(scope_pills_box_.get(), TRUE);
 }
 
 void SearchResultsPage::on_search_changed() {
