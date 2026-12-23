@@ -734,9 +734,15 @@ void SearchResultsPage::clear_section(SearchSectionType type) {
 // ============================================================================
 
 void SearchResultsPage::update_header_expansion() {
-    bool expanded = is_searching_ || !current_query_.empty() || cloud_browse_mode_;
-    if (filter_chips_box_) gtk_widget_set_visible(filter_chips_box_.get(), expanded);
-    if (scope_pills_box_) gtk_widget_set_visible(scope_pills_box_.get(), expanded);
+    const bool has_query = !current_query_.empty() || !pending_query_.empty();
+    const bool expanded = is_searching_ || has_query || cloud_browse_mode_;
+    if (sticky_header_) {
+        if (expanded) gtk_widget_add_css_class(sticky_header_.get(), "search-header-expanded");
+        else gtk_widget_remove_css_class(sticky_header_.get(), "search-header-expanded");
+    }
+    // Keep widgets mapped so CSS transitions can animate; visibility is driven by CSS.
+    if (filter_chips_box_) gtk_widget_set_visible(filter_chips_box_.get(), TRUE);
+    if (scope_pills_box_) gtk_widget_set_visible(scope_pills_box_.get(), TRUE);
 }
 
 void SearchResultsPage::on_search_changed() {
@@ -744,6 +750,23 @@ void SearchResultsPage::on_search_changed() {
 
     const char* text = gtk_editable_get_text(GTK_EDITABLE(search_entry_.get()));
     pending_query_ = text ? text : "";
+
+    // Trim check
+    std::string trimmed = pending_query_;
+    size_t s0 = trimmed.find_first_not_of(" \t\r\n");
+    if (s0 == std::string::npos) trimmed.clear();
+    else trimmed = trimmed.substr(s0, trimmed.find_last_not_of(" \t\r\n") - s0 + 1);
+
+    if (trimmed.empty()) {
+        is_searching_ = false;
+        gtk_entry_set_progress_pulse_step(GTK_ENTRY(search_entry_.get()), 0.0);
+        current_query_.clear();
+        update_header_expansion();
+        // If cloud browse is enabled, show cloud library; otherwise empty state.
+        if (config_.cloud_browse_mode) load_cloud_library();
+        else show_empty_state("Search your library");
+        return;
+    }
 
     // Show spinner in search entry
     gtk_entry_set_progress_pulse_step(GTK_ENTRY(search_entry_.get()), 0.1);
@@ -753,11 +776,13 @@ void SearchResultsPage::on_search_changed() {
 
     debounce_source_id_ = g_timeout_add(250, [](gpointer data) -> gboolean {
         auto* self = static_cast<SearchResultsPage*>(data);
+        self->debounce_source_id_ = 0;
         self->is_searching_ = false;
         gtk_entry_set_progress_pulse_step(GTK_ENTRY(self->search_entry_.get()), 0.0);
         if (self->alive_ && *self->alive_ && !self->pending_query_.empty()) {
             self->search(self->pending_query_);
         }
+        self->update_header_expansion();
         return G_SOURCE_REMOVE;
     }, this);
 }
@@ -781,13 +806,7 @@ void SearchResultsPage::on_search_activated() {
     // Add to recent queries
     add_recent_query(query);
 
-    // Push history
-    push_history(query, config_.scope, 0.0);
-
-    // Update header expansion (show chips/pills when searching)
     update_header_expansion();
-
-    // Execute search
     search(query);
 }
 
@@ -2471,6 +2490,7 @@ void SearchResultsPage::load_cloud_library() {
     const uint64_t job = ++cloud_job_;
     current_query_.clear();
     cloud_browse_mode_ = true;
+    update_header_expansion();
 
     // Create a cancellation token that shares the alive flag.
     auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
@@ -2528,9 +2548,7 @@ void SearchResultsPage::show_cloud_empty_state(const std::string& message) {
     }
     set_content(empty_state_.get());
     
-    // Collapse header when showing cloud empty state
     is_searching_ = false;
-    cloud_browse_mode_ = false;
     update_header_expansion();
 }
 
@@ -3024,7 +3042,7 @@ void SearchResultsPage::show_empty_state(const std::string& message) {
     }
     set_content(empty_state_.get());
     
-    // Collapse header when showing empty state (no results)
+    // Keep expansion state consistent with current mode.
     is_searching_ = false;
     update_header_expansion();
 }
