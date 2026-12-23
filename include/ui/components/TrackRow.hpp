@@ -81,6 +81,9 @@ public:
     TrackRow& operator=(const TrackRow&) = delete;
 
     GtkWidget* get_widget() const { return widget_.get(); }
+    GtkWidget* get_title_label() const { return title_label_.get(); }
+    GtkWidget* get_artist_label() const { return artist_label_.get(); }
+    GtkWidget* get_album_label() const { return album_label_.get(); }
 
     void set_play_callback(PlayCallback cb) { play_cb_ = std::move(cb); }
     void set_like_callback(LikeCallback cb) { like_cb_ = std::move(cb); }

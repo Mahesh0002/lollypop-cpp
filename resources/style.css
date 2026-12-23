@@ -2189,6 +2189,362 @@ scrollbar button {
     color: var(--text-primary);
 }
 
+/* ============================================================================
+ * Search Page - Comprehensive Styles
+ * ============================================================================ */
+
+.search-page {
+    background-color: var(--surface-app);
+}
+
+.search-sticky-header {
+    background-color: var(--surface-panel);
+    background-image: linear-gradient(180deg, var(--overlay-10), var(--overlay-4));
+    border-bottom: 1px solid var(--border-subtle);
+    z-index: 100;
+}
+
+.search-header-row {
+    /* Search entry row */
+}
+
+.search-hero-entry {
+    min-height: 44px;
+    min-width: 0;
+    border-radius: var(--radius-lg);
+    padding: 0 16px 0 48px;
+    background-color: var(--surface-raised);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    font-size: var(--font-body);
+    font-weight: var(--font-weight-regular);
+    transition: background-color var(--motion-fast), border-color var(--motion-fast), box-shadow var(--motion-fast);
+}
+
+.search-hero-entry:focus {
+    background-color: var(--surface-elevated);
+    border-color: var(--accent-color);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.search-header-title {
+    font-size: var(--font-title3);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+}
+
+.search-header-upload {
+    min-width: 40px;
+    min-height: 40px;
+    border-radius: var(--radius-sm);
+}
+
+.search-header-upload:hover {
+    background-color: var(--bg-hover);
+}
+
+.search-filter-chips {
+    /* Local/Cloud/Genres chips */
+}
+
+.search-filter-chip {
+    min-height: 32px;
+    padding: 0 12px;
+    border-radius: var(--radius-control);
+    background-color: var(--overlay-6);
+    color: var(--text-secondary);
+    font-size: var(--font-footnote);
+    font-weight: var(--font-weight-medium);
+    transition: background-color var(--motion-fast), color var(--motion-fast);
+}
+
+.search-filter-chip:checked {
+    background-color: var(--accent-bg);
+    color: var(--accent-color);
+}
+
+.search-filter-chip:hover:not(:checked) {
+    background-color: var(--overlay-12);
+    color: var(--text-primary);
+}
+
+.search-scope-pills {
+    /* All/Songs/Albums/Artists pills */
+}
+
+.search-scope-pill {
+    min-height: 32px;
+    padding: 0 16px;
+    border-radius: var(--radius-control);
+    background-color: transparent;
+    color: var(--text-secondary);
+    font-size: var(--font-footnote);
+    font-weight: var(--font-weight-medium);
+    transition: background-color var(--motion-fast), color var(--motion-fast);
+}
+
+.search-scope-pill:hover {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.search-scope-pill.active,
+.search-scope-pill:checked {
+    background-color: var(--accent-bg);
+    color: var(--accent-color);
+}
+
+.search-scope-pill-label {
+    /* Pill text */
+}
+
+.search-scope-pill-badge {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0 6px;
+    border-radius: 10px;
+    background-color: var(--accent-color);
+    color: var(--accent-on);
+    font-size: var(--font-caption2);
+    font-weight: var(--font-weight-bold);
+}
+
+.search-query-label {
+    font-size: var(--font-footnote);
+    color: var(--text-tertiary);
+    padding: 4px 0;
+}
+
+.search-progress-container {
+    /* ProgressWave when playing */
+}
+
+.search-results-stack {
+    /* GtkStack for scope pages */
+}
+
+.search-section {
+    margin-bottom: 32px;
+}
+
+.search-section-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin: 24px 24px 12px 24px;
+}
+
+.search-section-title {
+    font-size: var(--font-title3);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+}
+
+.search-section-view-all {
+    color: var(--accent-color);
+    font-size: var(--font-footnote);
+    font-weight: var(--font-weight-medium);
+    padding: 4px 8px;
+    border-radius: var(--radius-xs);
+    transition: background-color var(--motion-fast);
+}
+
+.search-section-view-all:hover {
+    background-color: var(--accent-bg);
+}
+
+.search-section-count {
+    font-size: var(--font-footnote);
+    color: var(--text-tertiary);
+}
+
+.search-results-grid {
+    /* FlowBox for albums/artists/genres/playlists */
+}
+
+.search-track-list {
+    /* ListBox for songs */
+}
+
+.search-track-columns-header {
+    background-color: var(--surface-panel);
+    padding: 0 24px;
+    height: 36px;
+    border-bottom: 1px solid var(--border-subtle);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+}
+
+.search-track-column-header {
+    /* Column header buttons */
+}
+
+.search-track-column-header-button {
+    min-height: 28px;
+    padding: 0 8px;
+    border-radius: var(--radius-xs);
+    background-color: transparent;
+    color: var(--text-secondary);
+    font-size: var(--font-caption1);
+    font-weight: var(--font-weight-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    transition: background-color var(--motion-fast), color var(--motion-fast);
+}
+
+.search-track-column-header-button:hover {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.search-track-column-header-button.search-column-sort-active {
+    color: var(--accent-color);
+}
+
+.search-track-column-fixed {
+    /* Artwork column - fixed width */
+    width: 56px;
+    flex-shrink: 0;
+}
+
+.search-column-sort-active {
+    /* Active sort indicator */
+}
+
+.search-top-hero {
+    /* 500px hero for top result */
+    margin: 0 24px 24px 24px;
+    border-radius: var(--radius-xl);
+    background-color: var(--surface-panel);
+    background-image: linear-gradient(180deg, var(--tint-strong), transparent);
+}
+
+.search-top-hero .detail-artwork {
+    border-radius: 12px;
+    box-shadow: 0 10px 28px var(--shadow-38);
+}
+
+.search-top-hero .detail-title {
+    font-size: var(--font-title1);
+    font-weight: var(--font-weight-semibold);
+}
+
+.search-top-hero .album-detail-action-button {
+    min-height: 36px;
+    padding: 0 18px;
+    border-radius: var(--radius-control);
+}
+
+.search-progress-wave {
+    /* ProgressWave in header */
+    height: 28px;
+}
+
+.search-skeleton-tile {
+    /* Loading skeleton for album/artist tiles */
+    background: linear-gradient(90deg,
+        var(--surface-raised) 25%,
+        var(--surface-elevated) 50%,
+        var(--surface-raised) 75%);
+    background-size: 200% 100%;
+    animation: shimmer 1.5s infinite;
+    border-radius: 12px;
+}
+
+.search-skeleton-row {
+    /* Loading skeleton for track rows */
+    background: linear-gradient(90deg,
+        var(--surface-raised) 25%,
+        var(--surface-elevated) 50%,
+        var(--surface-raised) 75%);
+    background-size: 200% 100%;
+    animation: shimmer 1.5s infinite;
+}
+
+@keyframes shimmer {
+    0% { background-position: -200% 0; }
+    100% { background-position: 200% 0; }
+}
+
+/* Query highlight */
+.search-query-highlight {
+    font-weight: var(--font-weight-semibold);
+    color: var(--accent-color);
+}
+
+/* Recent queries popover */
+.recent-queries-popover {
+    max-height: 400px;
+}
+
+.recent-queries-list {
+    padding: 8px;
+}
+
+.recent-query-row {
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    text-align: left;
+}
+
+.recent-query-row:hover {
+    background-color: var(--bg-hover);
+}
+
+.recent-queries-clear {
+    color: var(--text-tertiary);
+    font-size: var(--font-caption1);
+    padding: 8px 12px;
+}
+
+.recent-queries-clear:hover {
+    color: var(--error);
+    background-color: var(--error-soft);
+}
+
+/* Empty states per section */
+.search-section .empty-state {
+    margin: 24px;
+    padding: 24px;
+}
+
+.search-section .empty-state-icon {
+    font-size: 48px;
+    color: var(--text-tertiary);
+}
+
+.search-section .empty-state-title {
+    font-size: var(--font-body);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+    margin-top: 12px;
+}
+
+.search-section .empty-state-description {
+    font-size: var(--font-footnote);
+    color: var(--text-secondary);
+    margin-top: 4px;
+}
+
+/* Focus rings */
+.search-page :focus-visible,
+.search-track-row:focus-visible,
+.search-album-tile:focus-visible,
+.search-artist-tile:focus-visible,
+.search-playlist-tile:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+    .search-page * {
+        transition-duration: 1ms !important;
+        animation-duration: 1ms !important;
+    }
+}
+
 /* Songs table: quiet column labels, compact filter, tabular numbers. The
    column bar has no fixed height; it is sized by the sort buttons below. */
 .songs-header {

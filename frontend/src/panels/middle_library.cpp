@@ -482,44 +482,47 @@ void MiddleLibrary::update_sticky_header() {
         songs = dynamic_cast<SongsPage*>(it->second.get());
     }
 
+    SearchResultsPage* search = nullptr;
+    if (auto it = pages_.find("search"); it != pages_.end()) {
+        search = dynamic_cast<SearchResultsPage*>(it->second.get());
+    }
+
     GtkWidget* child = gtk_widget_get_first_child(sticky_header_);
-    const bool want_header =
-        active_page_id_ == "songs" && songs && songs->get_header_widget();
+
+    // Priority: Songs header > Search sticky header > None
+    bool want_header = false;
+    GtkWidget* header = nullptr;
+
+    if (active_page_id_ == "songs" && songs && songs->get_header_widget()) {
+        want_header = true;
+        header = songs->get_header_widget();
+    } else if (active_page_id_ == "search" && search && search->get_sticky_header()) {
+        want_header = true;
+        header = search->get_sticky_header(); // Returns sticky_header_ widget
+    }
 
     if (want_header) {
-        GtkWidget* header = songs->get_header_widget();
         if (gtk_widget_get_parent(header) != sticky_header_) {
-            // The header can still belong to the songs page when switching
-            // back to it. GTK requires an unparented child before append.
             if (GtkWidget* previous = gtk_widget_get_parent(header)) {
-                if (GTK_IS_WIDGET(previous) && GTK_IS_BOX(previous)) {
-                    gtk_box_remove(GTK_BOX(previous), header);
-                } else if (GTK_IS_WIDGET(header) && gtk_widget_get_parent(header)) {
-                    gtk_widget_unparent(header);
-                }
+                if (GTK_IS_BOX(previous)) gtk_box_remove(GTK_BOX(previous), header);
+                else gtk_widget_unparent(header);
             }
-            if (child && GTK_IS_WIDGET(child)) {
-                gtk_box_remove(GTK_BOX(sticky_header_), child);
-            }
+            if (child) gtk_box_remove(GTK_BOX(sticky_header_), child);
             gtk_box_append(GTK_BOX(sticky_header_), header);
         }
         gtk_widget_set_visible(sticky_header_, TRUE);
-        // Reserve exactly what the sticky header occupies. The height may
-        // still be zero before the first layout pass, so also re-apply it on
-        // an idle to keep rows from starting underneath the pinned bar.
         sync_sticky_header_margin();
-        g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
-                        apply_sticky_header_margin_idle, this, nullptr);
+        g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, apply_sticky_header_margin_idle, this, nullptr);
         return;
     }
 
-    if (child && GTK_IS_WIDGET(child)) {
+    if (child) {
         gtk_box_remove(GTK_BOX(sticky_header_), child);
         if (songs) songs->reattach_header();
+        if (search) search->reattach_sticky_header(); // Put back in search page
     }
     gtk_widget_set_visible(sticky_header_, FALSE);
-    gtk_widget_set_margin_top(content_box_,
-                              track_list_metrics::kStickyHeaderOffset);
+    gtk_widget_set_margin_top(content_box_, track_list_metrics::kStickyHeaderOffset);
 }
 
 void MiddleLibrary::refresh_active_page() {

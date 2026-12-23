@@ -56,6 +56,7 @@ public:
 
     // Connect SongsPage scroll handling to the shared scrolled window
     void connect_scroll_handling();
+    double current_scroll() const;
 
 private:
     MainWindow* main_window_;
@@ -95,7 +96,6 @@ private:
                           const std::string& param = std::string());
     void apply_history_entry(const HistoryEntry& entry, bool restore_scroll);
     void schedule_scroll(double offset);
-    double current_scroll() const;
 
     static gboolean on_scroll_restore_idle(gpointer data);
     static void on_scroll_changed(GtkAdjustment* adjustment, gpointer user_data);
