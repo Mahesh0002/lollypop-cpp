@@ -315,18 +315,12 @@ void SearchResultsPage::setup_ui() {
 
 void SearchResultsPage::set_content(GtkWidget* child) {
     if (!content_area_ || !child) return;
-
-    GtkWidget* current = gtk_widget_get_first_child(content_area_.get());
-    while (current) {
-        GtkWidget* next = gtk_widget_get_next_sibling(current);
-        if (current != child && current != stack_.get()) {
-            gtk_box_remove(GTK_BOX(content_area_.get()), current);
-        }
-        current = next;
-    }
-
     if (gtk_widget_get_parent(child) != content_area_.get()) {
         gtk_box_append(GTK_BOX(content_area_.get()), child);
+    }
+    // Show only the requested content widget.
+    for (GtkWidget* c = gtk_widget_get_first_child(content_area_.get()); c; c = gtk_widget_get_next_sibling(c)) {
+        gtk_widget_set_visible(c, c == child);
     }
 }
 
@@ -352,6 +346,7 @@ void SearchResultsPage::setup_stack_and_sections() {
 void SearchResultsPage::create_section(SearchSectionType type) {
     SectionData& section = sections_[static_cast<int>(type)];
     section.type = type;
+    section.visible = true;
 
     GtkWidget* page = nullptr;
     GtkWidget* container = nullptr;
@@ -443,7 +438,7 @@ void SearchResultsPage::show_section(SearchSectionType type) {
         case SearchSectionType::Playlists: page_name = "playlists"; break;
         case SearchSectionType::Genres: page_name = "genres"; break;
     }
-    gtk_stack_set_visible_child_name(GTK_STACK(stack_.get()), page_name);
+    if (page_name) gtk_stack_set_visible_child_name(GTK_STACK(stack_.get()), page_name);
 
     // Update scope pills
     update_scope_pills_for_scope(type);
@@ -896,11 +891,15 @@ void SearchResultsPage::on_filter_chip_toggled(const std::string& filter, bool a
         config_.cloud_browse_mode = active;
         save_search_config();
         if (current_query_.empty()) {
-            if (active) load_cloud_library();
-            else search(current_query_);
+            if (active) {
+                load_cloud_library();
+            } else {
+                cloud_browse_mode_ = false;
+                show_empty_state("Search your library");
+            }
         }
+        return;
     } else if (filter == "genres" && active) {
-        // Show genre filter popover (only for Songs scope)
         if (config_.scope == SearchScope::Songs || config_.scope == SearchScope::All) {
             setup_genre_filter_popover(SearchSectionType::Songs);
         }
@@ -1033,11 +1032,31 @@ void SearchResultsPage::update_scope_pill_counts() {
             }
         }
 
-        // Update active state
-        bool is_active = (scope_ == SearchScope::All && st == SearchSectionType::Songs) ||
-                         (scope_ == SearchScope::Songs && st == SearchSectionType::Songs) ||
+        // Update active state - show active for current scope or visible section
+        bool is_active = false;
+        if (scope_ == SearchScope::All) {
+            is_active = (st == SearchSectionType::Songs); // All scope defaults to songs view
+        } else {
+            is_active = (scope_ == SearchScope::Songs && st == SearchSectionType::Songs) ||
                          (scope_ == SearchScope::Albums && st == SearchSectionType::Albums) ||
                          (scope_ == SearchScope::Artists && st == SearchSectionType::Artists);
+        }
+        // Also mark active if this section is currently visible (for Playlists/Genres clicks)
+        if (stack_) {
+            const char* visible = gtk_stack_get_visible_child_name(GTK_STACK(stack_.get()));
+            if (visible) {
+                std::string vis = visible;
+                std::string st_name;
+                switch (st) {
+                    case SearchSectionType::Songs: st_name = "songs"; break;
+                    case SearchSectionType::Albums: st_name = "albums"; break;
+                    case SearchSectionType::Artists: st_name = "artists"; break;
+                    case SearchSectionType::Playlists: st_name = "playlists"; break;
+                    case SearchSectionType::Genres: st_name = "genres"; break;
+                }
+                if (vis == st_name) is_active = true;
+            }
+        }
 
         if (is_active) {
             gtk_widget_add_css_class(child, "active");
@@ -2000,9 +2019,9 @@ void SearchResultsPage::apply_sectioned_results_enhanced(uint64_t generation, st
     }
 
     if (tracks.empty()) {
-        // Show empty states per section
         for (auto& section : sections_) {
             if (section.visible) {
+                if (section.loading_skeleton) gtk_widget_set_visible(section.loading_skeleton, FALSE);
                 gtk_widget_set_visible(section.empty_state, TRUE);
                 gtk_widget_set_visible(section.container, FALSE);
             }
@@ -2034,15 +2053,19 @@ void SearchResultsPage::apply_sectioned_results_enhanced(uint64_t generation, st
             render_artists_section(tracks);
             render_playlists_section(playlists);
             render_genres_section(genres);
+            show_section(SearchSectionType::Songs); // combined "All" view not implemented; show songs
             break;
         case SearchScope::Songs:
             render_songs_section(tracks);
+            show_section(SearchSectionType::Songs);
             break;
         case SearchScope::Albums:
             render_albums_section(tracks);
+            show_section(SearchSectionType::Albums);
             break;
         case SearchScope::Artists:
             render_artists_section(tracks);
+            show_section(SearchSectionType::Artists);
             break;
     }
 
@@ -2051,6 +2074,9 @@ void SearchResultsPage::apply_sectioned_results_enhanced(uint64_t generation, st
 
     // Update scope pill counts
     update_scope_pill_counts();
+
+    // Show the results stack (may be hidden by empty state).
+    set_content(stack_.get());
 
     // Push history with scroll
     push_history(current_query_, config_.scope, 0.0);
@@ -2398,7 +2424,15 @@ void SearchResultsPage::load_cloud_library() {
 
     auto* remote_service = backend_controller_->get_remote_service();
     if (!remote_service) {
-        show_cloud_empty_state("Cloud library not available");
+        show_cloud_empty_state("Cloud library not available (remote service not initialized)");
+        return;
+    }
+    if (!remote_service->enabled()) {
+        show_cloud_empty_state("Cloud library is disabled in settings");
+        return;
+    }
+    if (!remote_service->catalogue() || !remote_service->catalogue()->has_snapshot()) {
+        show_cloud_empty_state("Cloud catalogue not synced yet (check remote settings/refresh)");
         return;
     }
 
@@ -2456,51 +2490,12 @@ void SearchResultsPage::apply_cloud_library_results(uint64_t generation,
                                                     std::vector<Track>&& tracks) {
     if (generation != current_generation_) return;  // Stale result
 
-    // Clear prior section data.
-    top_results_.clear();
-    songs_.clear();
-    albums_.clear();
-    artists_.clear();
-    result_track_ids_.clear();
-
     if (tracks.empty()) {
         show_cloud_empty_state("No tracks in cloud library");
         return;
     }
 
-    // Full ordered result set.
-    result_track_ids_.reserve(tracks.size());
-    for (const auto& track : tracks) result_track_ids_.push_back(track.id);
-
-    // Top Results: first 5 most relevant tracks.
-    const auto top_count = std::min<size_t>(5, tracks.size());
-    top_results_.assign(tracks.begin(), tracks.begin() + static_cast<std::vector<Track>::difference_type>(top_count));
-
-    // Songs: all tracks.
-    songs_ = tracks;
-
-    // Albums: unique (album, artist) pairs, in first-appearance order.
-    {
-        std::unordered_set<std::string> seen_albums;
-        for (const auto& track : tracks) {
-            if (track.album.empty()) continue;
-            std::string key = track.album + "||" + track.artist;
-            if (!seen_albums.insert(key).second) continue;
-            albums_.push_back(extract_albums_from_tracks(tracks)[0]); // Simplified
-        }
-    }
-
-    // Artists: unique artists, in first-appearance order, with track count.
-    {
-        std::unordered_set<std::string> seen_artists;
-        for (const auto& track : tracks) {
-            if (track.artist.empty()) continue;
-            if (!seen_artists.insert(track.artist).second) continue;
-            artists_.push_back(extract_artists_from_tracks(tracks)[0]); // Simplified
-        }
-    }
-
-    // Use enhanced rendering for cloud library too
+    // Render through the same path as local search (extracts albums/artists/genres).
     apply_sectioned_results_enhanced(generation, std::move(tracks));
 }
 

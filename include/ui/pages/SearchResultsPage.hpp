@@ -344,7 +344,6 @@ private:
     std::vector<GenreEntry> extract_genres_from_tracks(const std::vector<Track>& tracks);
 
     // Cloud Library
-    void render_cloud_library_results(const std::vector<Track>& tracks);
 
     // Search Logic
     void on_search_activated();
