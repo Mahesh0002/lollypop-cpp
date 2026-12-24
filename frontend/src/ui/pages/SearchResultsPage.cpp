@@ -181,11 +181,11 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_visible(search_row, TRUE);
 
     // Search label (collapsed when searching)
-    GtkWidget* search_label = gtk_label_new("Search");
-    gtk_widget_add_css_class(search_label, "search-header-title");
-    gtk_label_set_xalign(GTK_LABEL(search_label), 0.0);
-    gtk_widget_set_visible(search_label, TRUE);
-    gtk_box_append(GTK_BOX(search_row), search_label);
+    search_label_.reset(gtk_label_new("Search"));
+    gtk_widget_add_css_class(search_label_.get(), "search-header-title");
+    gtk_label_set_xalign(GTK_LABEL(search_label_.get()), 0.0);
+    gtk_widget_set_visible(search_label_.get(), TRUE);
+    gtk_box_append(GTK_BOX(search_row), search_label_.get());
 
     // Hero Search Entry (in a wrapper box alongside an activity spinner)
     GtkWidget* entry_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
@@ -202,6 +202,8 @@ void SearchResultsPage::setup_ui() {
     // The page owns its 250 ms debounce; GtkSearchEntry's own 150 ms delay
     // would stack on top of it and double the first-feedback latency.
     gtk_search_entry_set_search_delay(GTK_SEARCH_ENTRY(search_entry_.get()), 0);
+    // Accessible name so screen readers announce the control reliably.
+    accessibility::set_label(search_entry_.get(), "Search");
     gtk_widget_set_hexpand(search_entry_.get(), TRUE);
     gtk_widget_set_valign(search_entry_.get(), GTK_ALIGN_CENTER);
     gtk_widget_set_visible(search_entry_.get(), TRUE);
@@ -229,6 +231,23 @@ void SearchResultsPage::setup_ui() {
     gtk_box_append(GTK_BOX(entry_box), search_entry_.get());
     gtk_box_append(GTK_BOX(entry_box), search_spinner_.get());
     gtk_box_append(GTK_BOX(search_row), entry_box);
+
+    // Recent-queries (history) button - opens the saved-queries popover.
+    recent_queries_btn_.reset(gtk_button_new());
+    g_object_ref_sink(recent_queries_btn_.get());
+    gtk_button_set_has_frame(GTK_BUTTON(recent_queries_btn_.get()), FALSE);
+    gtk_widget_add_css_class(recent_queries_btn_.get(), "search-header-history");
+    accessibility::set_label(recent_queries_btn_.get(), "Recent searches");
+    GtkWidget* history_icon = gtk_image_new_from_icon_name("view-history-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(history_icon), 18);
+    gtk_button_set_child(GTK_BUTTON(recent_queries_btn_.get()), history_icon);
+    g_signal_connect(recent_queries_btn_.get(), "clicked",
+        G_CALLBACK(+[](GtkButton*, gpointer user_data) {
+            auto* self = static_cast<SearchResultsPage*>(user_data);
+            self->show_recent_queries_popover();
+        }), this);
+    gtk_widget_set_visible(recent_queries_btn_.get(), TRUE);
+    gtk_box_append(GTK_BOX(search_row), recent_queries_btn_.get());
 
     // Upload to Cloud button
     upload_button_.reset(gtk_button_new());
@@ -1372,6 +1391,11 @@ void SearchResultsPage::update_header_expansion() {
         if (fr) gtk_revealer_set_reveal_child(fr, expanded);
         if (sr) gtk_revealer_set_reveal_child(sr, expanded);
         if (qr) gtk_revealer_set_reveal_child(qr, expanded);
+    }
+    // Collapse the "Search" title label while searching so it doesn't steal
+    // space from the hero entry on narrow widths.
+    if (search_label_) {
+        gtk_widget_set_visible(search_label_.get(), expanded ? FALSE : TRUE);
     }
 }
 
@@ -3083,6 +3107,12 @@ void SearchResultsPage::search(const std::string& query) {
         show_cloud_empty_state("Cloud catalogue not synced yet (check remote settings/refresh)");
         return;
     }
+
+    // The remote query is now in flight: show the spinner and keep the header
+    // expanded so the user sees a loading affordance while results arrive.
+    is_searching_ = true;
+    set_search_spinner(true);
+    update_header_expansion();
 
     // Show loading skeletons while worker runs
     for (auto& section : sections_) {

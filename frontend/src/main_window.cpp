@@ -732,6 +732,25 @@ gboolean MainWindow::on_key_pressed(GtkEventControllerKey*, guint keyval,
         }
         (void)state;
     }
+
+    // Search shortcuts: Ctrl+F or / opens (or refocuses) the search page;
+    // Escape clears the current search query when the search page is active.
+    if (!self->fullscreen_player_visible_ && self->middle_library_) {
+        if ((keyval == GDK_KEY_f || keyval == GDK_KEY_F) &&
+            (state & GDK_CONTROL_MASK)) {
+            self->middle_library_->focus_search_page();
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_slash) {
+            self->middle_library_->focus_search_page();
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_Escape &&
+            self->middle_library_->active_page() == "search") {
+            self->middle_library_->clear_search();
+            return TRUE;
+        }
+    }
     return FALSE;
 }
 

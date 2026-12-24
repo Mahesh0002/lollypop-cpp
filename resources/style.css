@@ -2260,6 +2260,16 @@ scrollbar button {
     background-color: var(--bg-hover);
 }
 
+.search-header-history {
+    min-width: 40px;
+    min-height: 40px;
+    border-radius: var(--radius-sm);
+}
+
+.search-header-history:hover {
+    background-color: var(--bg-hover);
+}
+
 .search-match {
     font-weight: var(--font-weight-semibold);
 }

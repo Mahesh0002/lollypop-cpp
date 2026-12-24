@@ -398,6 +398,10 @@ void MiddleLibrary::navigate_to_page(const std::string& requested_id,
                 } else {
                     search->show_browse();
                 }
+                // Give the hero entry focus so the user can type immediately.
+                if (GtkWidget* entry = search->get_search_entry()) {
+                    gtk_widget_grab_focus(entry);
+                }
             }
         }
     }
@@ -405,6 +409,18 @@ void MiddleLibrary::navigate_to_page(const std::string& requested_id,
     // Top-level navigation starts at the top; history restores its own
     // offset through apply_history_entry().
     schedule_scroll(0.0);
+}
+
+void MiddleLibrary::focus_search_page() {
+    navigate_to_page("search", false);
+}
+
+void MiddleLibrary::clear_search() {
+    if (auto it = pages_.find("search"); it != pages_.end()) {
+        if (auto* search = dynamic_cast<SearchResultsPage*>(it->second.get())) {
+            search->show_browse();
+        }
+    }
 }
 
 double MiddleLibrary::current_scroll() const {

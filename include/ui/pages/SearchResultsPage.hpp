@@ -71,6 +71,9 @@ public:
     GtkWidget* get_sticky_header() { return sticky_header_.get(); }
     void reattach_sticky_header();
 
+    // Hero search entry getter (for focus on page entry).
+    GtkWidget* get_search_entry() { return search_entry_.get(); }
+
     // View All callbacks
     void set_view_all_albums_callback(std::function<void()> cb);
     void set_view_all_artists_callback(std::function<void()> cb);
@@ -158,7 +161,9 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> sticky_header_;             // Pinned header overlay
     std::unique_ptr<GtkWidget, WidgetDeleter> search_entry_;              // Hero search entry
     std::unique_ptr<GtkWidget, WidgetDeleter> search_spinner_;            // Search activity spinner
+    std::unique_ptr<GtkWidget, WidgetDeleter> search_label_;              // "Search" title (collapses when searching)
     std::unique_ptr<GtkWidget, WidgetDeleter> recent_queries_popover_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> recent_queries_btn_;        // History/clock icon button
     std::unique_ptr<GtkWidget, WidgetDeleter> filter_chips_box_;          // Local/Cloud/Genres chips
     std::unique_ptr<GtkWidget, WidgetDeleter> scope_pills_box_;           // All/Songs/Albums/Artists
     std::unique_ptr<GtkWidget, WidgetDeleter> progress_wave_container_;

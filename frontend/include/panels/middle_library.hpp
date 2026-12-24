@@ -58,6 +58,11 @@ public:
     void connect_scroll_handling();
     double current_scroll() const;
 
+    // Open (or refocus) the search page and give the hero entry focus.
+    void focus_search_page();
+    // Clear the current search query on the search page (Escape handler).
+    void clear_search();
+
 private:
     MainWindow* main_window_;
     ILibraryService* library_service_;
