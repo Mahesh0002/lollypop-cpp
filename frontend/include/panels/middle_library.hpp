@@ -66,6 +66,7 @@ private:
     GtkWidget* content_box_;       // Content box inside scroller
     GtkWidget* stack_;             // Page stack
     GtkWidget* sticky_header_;     // Pinned column header for SongsPage
+    bool sticky_revealers_wired_ = false;  // child-revealed handlers attached
 
     std::unordered_map<std::string, std::unique_ptr<LibraryPage>> pages_;
     std::string active_page_id_;

@@ -2234,6 +2234,16 @@ scrollbar button {
     box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
+.search-entry-box {
+    min-height: 44px;
+    min-width: 0;
+}
+
+.search-entry-spinner {
+    min-width: 20px;
+    min-height: 20px;
+}
+
 .search-header-title {
     font-size: var(--font-title3);
     font-weight: var(--font-weight-semibold);
@@ -2248,6 +2258,10 @@ scrollbar button {
 
 .search-header-upload:hover {
     background-color: var(--bg-hover);
+}
+
+.search-match {
+    font-weight: var(--font-weight-semibold);
 }
 
 .search-filter-chips {

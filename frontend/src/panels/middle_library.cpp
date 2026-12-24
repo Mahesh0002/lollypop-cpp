@@ -214,7 +214,7 @@ void MiddleLibrary::on_scroll_changed(GtkAdjustment* adjustment,
 
 void MiddleLibrary::sync_sticky_header_margin() {
     if (!sticky_header_ || !content_box_) return;
-    if (active_page_id_ != "songs" ||
+    if ((active_page_id_ != "songs" && active_page_id_ != "search") ||
         !gtk_widget_get_visible(sticky_header_)) {
         return;
     }
@@ -321,6 +321,24 @@ void MiddleLibrary::ensure_search_page() {
     }
 
     auto search_page = std::make_unique<SearchResultsPage>(main_window_, library_service_, backend);
+
+    // Wire up "View All" buttons on search section headers
+    search_page->set_view_all_albums_callback([this] {
+        navigate_to_page("albums", true);
+    });
+    search_page->set_view_all_artists_callback([this] {
+        navigate_to_page("artists", true);
+    });
+    search_page->set_view_all_songs_callback([this] {
+        navigate_to_page("songs", true);
+    });
+    search_page->set_view_all_playlists_callback([this] {
+        navigate_to_page("playlists", true);
+    });
+    search_page->set_view_all_genres_callback([this] {
+        navigate_to_page("genres", true);
+    });
+
     GtkWidget* sw = search_page->get_widget();
     safe_stack_add_named(GTK_STACK(stack_), sw, "search");
     pages_["search"] = std::move(search_page);
@@ -378,7 +396,7 @@ void MiddleLibrary::navigate_to_page(const std::string& requested_id,
                 if (!param.empty()) {
                     search->search(param);
                 } else {
-                    search->load_cloud_library();
+                    search->show_browse();
                 }
             }
         }
@@ -447,7 +465,7 @@ void MiddleLibrary::apply_history_entry(const HistoryEntry& entry,
             if (!entry.param.empty()) {
                 search->search(entry.param);
             } else {
-                search->load_cloud_library();
+                search->show_browse();
             }
         }
     }
@@ -513,8 +531,24 @@ void MiddleLibrary::update_sticky_header() {
         gtk_widget_set_visible(sticky_header_, TRUE);
         sync_sticky_header_margin();
         g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, apply_sticky_header_margin_idle, this, nullptr);
+
+        // Keep the content margin in sync whenever the hover/revealers open or
+        // close (the expanded sticky header grows vertically and would otherwise
+        // cover the first results row).
+        if (active_page_id_ == "search" && !sticky_revealers_wired_) {
+            const char* names[] = { "filter-revealer", "scope-revealer", "query-revealer" };
+            for (const char* name : names) {
+                if (GtkWidget* rev = GTK_WIDGET(g_object_get_data(G_OBJECT(header), name))) {
+                    g_signal_connect(rev, "notify::child-revealed",
+                                     G_CALLBACK(on_sticky_header_height_changed), this);
+                }
+            }
+            sticky_revealers_wired_ = true;
+        }
         return;
     }
+
+    sticky_revealers_wired_ = false;
 
     if (child) {
         gtk_box_remove(GTK_BOX(sticky_header_), child);

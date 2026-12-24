@@ -10,6 +10,20 @@ controls). Line numbers refer to the audited revision.
 
 The resolving branch `fix/search-results-page-ui-ux` exists solely to fix the items below.
 
+## Fix phases (one at a time)
+
+| Phase | Findings | Goal |
+| --- | --- | --- |
+| 1 | #1–6 | UI-breaking bugs: invalid GTK casts, header/content overlap, broken Pango markup, debounce/cancellation, programmatic text re-trigger |
+| 2 | #7–11 | Search bar & discoverability: initial focus, Ctrl+F/Escape, reachable recent queries/history, loading/cancel affordance, collapsible title, accessible name |
+| 3 | #12–16, #33–35 | Header controls & accessibility: real chips/scope semantics, local scope re-render, persistent pills, toggle semantics, `:focus-visible`, compact header |
+| 4 | #17–25 | Results presentation & states: Songs header, single loading state, actionable empty/error, responsive grids, lazy artwork, genre counts, cloud playlists, favourite/playing state |
+| 5 | #26–29 | Navigation & playback: back from "View all", scroll preservation, correct row→track mapping, feedback for no-op cloud actions |
+| 6 | #30–32 | Upload dialog: terminology, dead button, scrollable log/progress/cancel, inline validation |
+| 7 | §8 + verification | Remove dead UI code, build/test verification, final review |
+
+Each phase is implemented and committed separately before moving to the next.
+
 ---
 
 ## 1. UI-breaking bugs (fix first)

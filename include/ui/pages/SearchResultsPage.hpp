@@ -22,6 +22,7 @@
 #include <array>
 #include <unordered_set>
 #include <map>
+#include <optional>
 
 #include "ui/components/LibraryPage.hpp"
 #include "ui/components/TrackListMetrics.hpp"
@@ -63,6 +64,8 @@ public:
     void handle_scroll(GtkAdjustment* adjustment);
     // Load cloud library content (shown when search query is empty).
     void load_cloud_library();
+    // Empty-query landing page and its paged View all lists.
+    void show_browse();
 
     // Sticky header getter for MiddleLibrary
     GtkWidget* get_sticky_header() { return sticky_header_.get(); }
@@ -154,6 +157,7 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> widget_;                    // Root widget
     std::unique_ptr<GtkWidget, WidgetDeleter> sticky_header_;             // Pinned header overlay
     std::unique_ptr<GtkWidget, WidgetDeleter> search_entry_;              // Hero search entry
+    std::unique_ptr<GtkWidget, WidgetDeleter> search_spinner_;            // Search activity spinner
     std::unique_ptr<GtkWidget, WidgetDeleter> recent_queries_popover_;
     std::unique_ptr<GtkWidget, WidgetDeleter> filter_chips_box_;          // Local/Cloud/Genres chips
     std::unique_ptr<GtkWidget, WidgetDeleter> scope_pills_box_;           // All/Songs/Albums/Artists
@@ -166,6 +170,38 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_title_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_desc_;
     std::unique_ptr<GtkWidget, WidgetDeleter> top_hero_widget_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> browse_page_;
+    GtkWidget* browse_tracks_ = nullptr;
+    GtkWidget* browse_all_music_tracks_ = nullptr;
+    GtkWidget* browse_recent_albums_ = nullptr;
+    GtkWidget* browse_albums_ = nullptr;
+    GtkWidget* browse_artists_ = nullptr;
+    GtkWidget* browse_message_ = nullptr;
+    std::vector<std::unique_ptr<TrackRow>> browse_rows_;
+    std::vector<std::unique_ptr<AppleAlbumTile>> browse_tiles_;
+    std::vector<std::unique_ptr<AppleArtistTile>> browse_artist_tiles_;
+    enum class BrowseMode { Landing, RecentTracks, RecentAlbums, Albums, Artists, AllMusic, AlbumTracks };
+    BrowseMode browse_mode_ = BrowseMode::Landing;
+    bool browse_loading_ = false;
+    bool browse_has_more_ = false;
+    size_t browse_offset_ = 0;
+
+    // Incremental TrackRow creation: rows are added in small chunks across
+    // idle callbacks so the GTK main loop stays responsive while a page loads.
+    bool browse_chunking_ = false;
+    guint browse_chunk_source_id_ = 0;
+    std::vector<Track> browse_pending_tracks_;
+    size_t browse_pending_index_ = 0;
+    BrowseMode browse_pending_mode_ = BrowseMode::Landing;
+
+    // Inline "view this album's tracks" view (stays on search page)
+    std::optional<Album> viewing_album_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> album_tracks_page_;  // stack page holding header + track list
+    GtkWidget* album_tracks_list_ = nullptr;   // GtkListBox of TrackRow
+    GtkWidget* album_tracks_back_btn_ = nullptr;  // Back button in the header
+    GtkWidget* album_tracks_title_ = nullptr;     // album title label in header
+    std::vector<std::unique_ptr<TrackRow>> album_track_rows_;
+    std::vector<std::string> saved_result_track_ids_;  // result_track_ids_ before entering album view
 
     // Core dependencies (from original header)
     MainWindow* main_window_ = nullptr;
@@ -199,8 +235,12 @@ private:
 
     // Debounce & Loading
     bool is_searching_ = false;
+    bool suppress_search_changed_ = false;
+    std::string suppress_search_changed_text_;
+    guint suppress_clear_source_id_ = 0;
     guint debounce_source_id_ = 0;
     std::string pending_query_;
+    std::shared_ptr<std::atomic<bool>> active_search_cancel_flag_;
 
     // Callbacks
     std::function<void()> on_view_all_albums_;
@@ -246,6 +286,18 @@ private:
 
     // Methods
     void setup_ui();
+    void setup_browse();
+    void load_browse_page();
+    // Creates a chunk of TrackRow widgets on the main thread; returns
+    // G_SOURCE_CONTINUE while more rows remain, G_SOURCE_REMOVE when done.
+    static gboolean browse_create_rows_chunk(gpointer data);
+    void cancel_browse_chunking();
+    void show_browse_mode(BrowseMode mode);
+    // Inline album-tracks view: show an album's tracks without leaving search page
+    void show_album_tracks(const Album& album);
+    void go_back_to_search_results();
+    void setup_album_tracks_page();
+    void render_album_tracks(const Album& album);
     void setup_search_header();  // Kept for compatibility - will be refactored
     void set_content(GtkWidget* child);
 
@@ -266,6 +318,8 @@ private:
 
     // Search Entry & Recent Queries
     void setup_search_entry();
+    void set_search_entry_text(const std::string& text);
+    void set_search_spinner(bool active);
     void show_recent_queries_popover();
     void add_recent_query(const std::string& query);
     void rebuild_recent_queries_popover();
@@ -353,6 +407,7 @@ private:
     void on_search_changed();
     static gboolean on_debounce_timeout(gpointer data);
     void cancel_debounce();
+    void cancel_active_search();
 
     // Scope handling
     void set_scope(SearchScope scope);
