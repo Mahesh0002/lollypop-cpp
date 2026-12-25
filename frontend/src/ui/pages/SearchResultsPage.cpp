@@ -503,6 +503,8 @@ void SearchResultsPage::setup_browse() {
 
 void SearchResultsPage::show_browse() {
     cancel_debounce();
+    cancel_active_search();
+    set_search_spinner(false);
     current_query_.clear();
     pending_query_.clear();
     cloud_browse_mode_ = false;
@@ -1415,6 +1417,10 @@ void SearchResultsPage::on_search_changed() {
         // The user typed over our programmatic update; resume normal handling.
         suppress_search_changed_ = false;
         suppress_search_changed_text_.clear();
+        if (suppress_clear_source_id_ != 0) {
+            g_source_remove(suppress_clear_source_id_);
+            suppress_clear_source_id_ = 0;
+        }
     }
     cancel_debounce();
 
@@ -3288,7 +3294,9 @@ void SearchResultsPage::show_cloud_empty_state(const std::string& message) {
         gtk_label_set_text(GTK_LABEL(empty_desc_.get()), message.c_str());
     }
     set_content(empty_state_.get());
-    
+
+    cancel_active_search();
+    set_search_spinner(false);
     is_searching_ = false;
     update_header_expansion();
 }

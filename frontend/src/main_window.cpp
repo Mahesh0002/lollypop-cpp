@@ -733,6 +733,11 @@ gboolean MainWindow::on_key_pressed(GtkEventControllerKey*, guint keyval,
         (void)state;
     }
 
+    // Don't steal keyboard input from text fields (e.g. typing "/" in an entry).
+    if (GtkWidget* focus = gtk_window_get_focus(GTK_WINDOW(self->window_))) {
+        if (GTK_IS_EDITABLE(focus)) return FALSE;
+    }
+
     // Search shortcuts: Ctrl+F or / opens (or refocuses) the search page;
     // Escape clears the current search query when the search page is active.
     if (!self->fullscreen_player_visible_ && self->middle_library_) {

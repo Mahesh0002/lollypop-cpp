@@ -412,7 +412,19 @@ void MiddleLibrary::navigate_to_page(const std::string& requested_id,
 }
 
 void MiddleLibrary::focus_search_page() {
-    navigate_to_page("search", false);
+    // Already on search: just refocus the hero entry. Navigating again would
+    // clear results (empty param → show_browse) and wipe navigation history.
+    if (active_page_id_ == "search") {
+        if (auto it = pages_.find("search"); it != pages_.end()) {
+            if (auto* search = dynamic_cast<SearchResultsPage*>(it->second.get())) {
+                if (GtkWidget* entry = search->get_search_entry()) {
+                    gtk_widget_grab_focus(entry);
+                }
+            }
+        }
+        return;
+    }
+    navigate_to_page("search", true);
 }
 
 void MiddleLibrary::clear_search() {
