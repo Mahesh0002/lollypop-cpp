@@ -395,14 +395,12 @@ int track_column_width_override(TrackColumnRole role) {
     return idx >= 0 ? g_column_width_overrides[idx] : 0;
 }
 
-TrackRow::TrackRow(MainWindow* main_window, const Track& track, int track_number,
-                   TrackRowOptions options)
+TrackRow::TrackRow(MainWindow* main_window, TrackRowOptions options)
     : main_window_(main_window),
-      track_(track),
-      options_(options),
-      display_track_number_(track.track_number > 0 ? track.track_number
-                                                    : track_number) {
-    liked_ = track_.liked;
+      track_{},
+      options_(std::move(options)),
+      display_track_number_(0) {
+    liked_ = false;
     setup_ui();
     create_context_menu();
     live_rows_.insert(this);
@@ -410,6 +408,12 @@ TrackRow::TrackRow(MainWindow* main_window, const Track& track, int track_number
     // destroy notify removes the row from the registry.
     g_object_set_data_full(G_OBJECT(widget_.get()), kLiveRowKey, this,
                            &TrackRow::on_widget_destroyed);
+}
+
+TrackRow::TrackRow(MainWindow* main_window, const Track& track, int track_number,
+                   TrackRowOptions options)
+    : TrackRow(main_window, std::move(options)) {
+    bind_track(track, track_number);
 
     // Seed from the authoritative backend so rows created after playback
     // started still show the equalizer immediately.
@@ -426,6 +430,176 @@ TrackRow::~TrackRow() {
         g_object_set_data(G_OBJECT(widget_.get()), kLiveRowKey, nullptr);
     }
     live_rows_.erase(this);
+}
+
+void TrackRow::bind_track(const Track& track, int track_number) {
+    track_ = track;
+    display_track_number_ = track.track_number > 0 ? track.track_number : track_number;
+    liked_ = track_.liked;
+
+    // Track number
+    if (number_label_) {
+        gtk_label_set_text(GTK_LABEL(number_label_.get()),
+                           std::to_string(display_track_number_).c_str());
+    }
+
+    // Artwork
+    if (artwork_view_) {
+        artwork_view_->set_artwork_path(track_.artwork_path);
+    }
+
+    // Source badge for remote tracks. Only rows with an artwork slot can
+    // overlay the badge; numbered rows (show_track_number) have no artwork.
+    bool is_remote = (track_.id.rfind("remote:", 0) == 0);
+    if (is_remote && !source_badge_ && artwork_view_) {
+        source_badge_.reset(gtk_label_new("☁"));
+        g_object_ref_sink(source_badge_.get());
+        gtk_widget_add_css_class(source_badge_.get(),
+                                 "track-row-source-badge");
+        gtk_widget_set_valign(source_badge_.get(), GTK_ALIGN_END);
+        gtk_widget_set_halign(source_badge_.get(), GTK_ALIGN_END);
+        gtk_widget_set_margin_end(source_badge_.get(), 4);
+        gtk_widget_set_margin_bottom(source_badge_.get(), 4);
+        if (auto* stack = gtk_widget_get_parent(artwork_view_->get_widget())) {
+            gtk_overlay_add_overlay(GTK_OVERLAY(stack),
+                                    source_badge_.get());
+            gtk_overlay_set_measure_overlay(GTK_OVERLAY(stack),
+                                            source_badge_.get(), FALSE);
+        }
+    }
+    if (source_badge_) {
+        gtk_widget_set_visible(source_badge_.get(), is_remote ? TRUE : FALSE);
+    }
+
+    // Title
+    if (title_label_) {
+        gtk_label_set_text(GTK_LABEL(title_label_.get()), track_.title.c_str());
+    }
+
+    // Artist
+    if (artist_label_) {
+        gtk_label_set_text(GTK_LABEL(artist_label_.get()), track_.artist.c_str());
+    }
+
+    // Album
+    if (album_label_) {
+        gtk_label_set_text(GTK_LABEL(album_label_.get()), track_.album.c_str());
+    }
+
+    // Year
+    if (year_label_) {
+        int year = track_.year;
+        if (year > 9999) year /= 10000;
+        const std::string year_text = year > 0 ? std::to_string(year) : std::string();
+        gtk_label_set_text(GTK_LABEL(year_label_.get()), year_text.c_str());
+    }
+
+    // Genre
+    if (genre_label_) {
+        gtk_label_set_text(GTK_LABEL(genre_label_.get()), track_.genre.c_str());
+    }
+
+    // Date added
+    if (date_added_label_) {
+        const std::string date_added_text = format_date_added(track_.date_added);
+        gtk_label_set_text(GTK_LABEL(date_added_label_.get()), date_added_text.c_str());
+    }
+
+    // Duration
+    if (duration_label_) {
+        int dur_min = track_.duration / 60;
+        int dur_sec = track_.duration % 60;
+        char dur_str[16];
+        snprintf(dur_str, sizeof(dur_str), "%d:%02d", dur_min, dur_sec);
+        gtk_label_set_text(GTK_LABEL(duration_label_.get()), dur_str);
+    }
+
+    // Play count
+    if (play_count_label_) {
+        const std::string plays_text = std::to_string(track_.play_count);
+        gtk_label_set_text(GTK_LABEL(play_count_label_.get()), plays_text.c_str());
+    }
+
+    // Like button
+    if (like_button_) {
+        const std::string like_label =
+            std::string(liked_ ? "Unlike " : "Like ") + track_.title;
+        gtk_widget_set_tooltip_text(like_button_.get(), like_label.c_str());
+        accessibility::set_label(like_button_.get(), like_label.c_str());
+        GtkWidget* child = gtk_button_get_child(GTK_BUTTON(like_button_.get()));
+        if (GTK_IS_IMAGE(child)) {
+            gtk_image_set_from_icon_name(GTK_IMAGE(child),
+                                         liked_ ? "starred-symbolic" : "non-starred-symbolic");
+        }
+        if (liked_) {
+            gtk_widget_add_css_class(like_button_.get(), "liked");
+        } else {
+            gtk_widget_remove_css_class(like_button_.get(), "liked");
+        }
+    }
+
+    // Accessibility label
+    const std::string track_label =
+        track_.title + " by " +
+        (track_.artist.empty() ? "Unknown Artist" : track_.artist);
+    accessibility::set_label(widget_.get(), track_label.c_str());
+
+    // Seed playing state
+    if (main_window_) {
+        if (auto* backend = main_window_->get_backend()) {
+            set_playing(backend->is_playing() &&
+                        backend->get_current_track().id == track_.id);
+        }
+    }
+}
+
+void TrackRow::unbind_track() {
+    track_ = Track{};
+    display_track_number_ = 0;
+    liked_ = false;
+
+    if (number_label_) {
+        gtk_label_set_text(GTK_LABEL(number_label_.get()), "");
+    }
+    if (artwork_view_) {
+        artwork_view_->set_artwork_path("");
+    }
+    if (source_badge_) {
+        gtk_widget_set_visible(source_badge_.get(), FALSE);
+    }
+    if (title_label_) {
+        gtk_label_set_text(GTK_LABEL(title_label_.get()), "");
+    }
+    if (artist_label_) {
+        gtk_label_set_text(GTK_LABEL(artist_label_.get()), "");
+    }
+    if (album_label_) {
+        gtk_label_set_text(GTK_LABEL(album_label_.get()), "");
+    }
+    if (year_label_) {
+        gtk_label_set_text(GTK_LABEL(year_label_.get()), "");
+    }
+    if (genre_label_) {
+        gtk_label_set_text(GTK_LABEL(genre_label_.get()), "");
+    }
+    if (date_added_label_) {
+        gtk_label_set_text(GTK_LABEL(date_added_label_.get()), "");
+    }
+    if (duration_label_) {
+        gtk_label_set_text(GTK_LABEL(duration_label_.get()), "");
+    }
+    if (play_count_label_) {
+        gtk_label_set_text(GTK_LABEL(play_count_label_.get()), "");
+    }
+    if (like_button_) {
+        gtk_widget_set_tooltip_text(like_button_.get(), "");
+        GtkWidget* child = gtk_button_get_child(GTK_BUTTON(like_button_.get()));
+        if (GTK_IS_IMAGE(child)) {
+            gtk_image_set_from_icon_name(GTK_IMAGE(child), "non-starred-symbolic");
+        }
+        gtk_widget_remove_css_class(like_button_.get(), "liked");
+    }
+    accessibility::set_label(widget_.get(), "");
 }
 
 void TrackRow::on_widget_destroyed(gpointer data) {
@@ -454,8 +628,7 @@ void TrackRow::setup_ui() {
     gtk_widget_set_visible(box, TRUE);
 
     if (options_.show_track_number) {
-        number_label_.reset(gtk_label_new(
-            std::to_string(display_track_number_).c_str()));
+        number_label_.reset(gtk_label_new(""));
         g_object_ref_sink(number_label_.get());
         gtk_widget_add_css_class(number_label_.get(), "track-row-number");
         gtk_label_set_xalign(GTK_LABEL(number_label_.get()), 0.5);
@@ -470,7 +643,7 @@ void TrackRow::setup_ui() {
         artwork_view_->set_corner_radius(
             track_list_metrics::kArtworkCornerRadius);
         gtk_widget_add_css_class(artwork_view_->get_widget(), "track-row-artwork");
-        artwork_view_->set_artwork_path(track_.artwork_path);
+        artwork_view_->set_artwork_path("");
         gtk_widget_set_visible(artwork_view_->get_widget(), TRUE);
 
         GtkWidget* artwork_stack = gtk_overlay_new();
@@ -489,24 +662,6 @@ void TrackRow::setup_ui() {
         gtk_overlay_set_measure_overlay(GTK_OVERLAY(artwork_stack),
                                         equalizer_->get_widget(), FALSE);
 
-        // Cloud source badge: remote tracks carry "remote:"-prefixed IDs.
-        // Derived here (no Track struct change) to keep the UI layer thin.
-        if (track_.id.rfind("remote:", 0) == 0) {
-            source_badge_.reset(gtk_label_new("☁"));
-            g_object_ref_sink(source_badge_.get());
-            gtk_widget_add_css_class(source_badge_.get(),
-                                     "track-row-source-badge");
-            gtk_widget_set_valign(source_badge_.get(), GTK_ALIGN_END);
-            gtk_widget_set_halign(source_badge_.get(), GTK_ALIGN_END);
-            gtk_widget_set_margin_end(source_badge_.get(), 4);
-            gtk_widget_set_margin_bottom(source_badge_.get(), 4);
-            gtk_widget_set_visible(source_badge_.get(), TRUE);
-            gtk_overlay_add_overlay(GTK_OVERLAY(artwork_stack),
-                                    source_badge_.get());
-            gtk_overlay_set_measure_overlay(GTK_OVERLAY(artwork_stack),
-                                            source_badge_.get(), FALSE);
-        }
-
         gtk_box_append(GTK_BOX(box), artwork_stack);
     }
 
@@ -524,7 +679,7 @@ void TrackRow::setup_ui() {
     }
 
     // Title
-    title_label_.reset(gtk_label_new(track_.title.c_str()));
+    title_label_.reset(gtk_label_new(""));
     g_object_ref_sink(title_label_.get());
     gtk_widget_add_css_class(title_label_.get(), "track-row-title");
     gtk_label_set_xalign(GTK_LABEL(title_label_.get()), 0.0);
@@ -539,7 +694,7 @@ void TrackRow::setup_ui() {
     gtk_box_append(GTK_BOX(text_parent), title_label_.get());
 
     // Artist
-    artist_label_.reset(gtk_label_new(track_.artist.c_str()));
+    artist_label_.reset(gtk_label_new(""));
     g_object_ref_sink(artist_label_.get());
     gtk_widget_add_css_class(artist_label_.get(), "track-row-artist");
     gtk_label_set_xalign(GTK_LABEL(artist_label_.get()), 0.0);
@@ -555,7 +710,7 @@ void TrackRow::setup_ui() {
 
     if (options_.show_album) {
         // Album
-        album_label_.reset(gtk_label_new(track_.album.c_str()));
+        album_label_.reset(gtk_label_new(""));
         g_object_ref_sink(album_label_.get());
         gtk_widget_add_css_class(album_label_.get(), "track-row-album");
         gtk_label_set_xalign(GTK_LABEL(album_label_.get()), 0.0);
@@ -569,13 +724,7 @@ void TrackRow::setup_ui() {
     }
 
     if (options_.show_year) {
-        // Some tags store YYYYMMDD; show just the year so the column stays
-        // compact and consistent across rows.
-        int year = track_.year;
-        if (year > 9999) year /= 10000;
-        const std::string year_text =
-            year > 0 ? std::to_string(year) : std::string();
-        year_label_.reset(gtk_label_new(year_text.c_str()));
+        year_label_.reset(gtk_label_new(""));
         g_object_ref_sink(year_label_.get());
         gtk_widget_add_css_class(year_label_.get(), "track-row-year");
         gtk_label_set_xalign(GTK_LABEL(year_label_.get()), 0.0);
@@ -588,7 +737,7 @@ void TrackRow::setup_ui() {
     }
 
     if (options_.show_genre) {
-        genre_label_.reset(gtk_label_new(track_.genre.c_str()));
+        genre_label_.reset(gtk_label_new(""));
         g_object_ref_sink(genre_label_.get());
         gtk_widget_add_css_class(genre_label_.get(), "track-row-genre");
         gtk_label_set_xalign(GTK_LABEL(genre_label_.get()), 0.0);
@@ -603,9 +752,7 @@ void TrackRow::setup_ui() {
     }
 
     if (options_.show_date_added) {
-        const std::string date_added_text =
-            format_date_added(track_.date_added);
-        date_added_label_.reset(gtk_label_new(date_added_text.c_str()));
+        date_added_label_.reset(gtk_label_new(""));
         g_object_ref_sink(date_added_label_.get());
         gtk_widget_add_css_class(date_added_label_.get(),
                                  "track-row-date-added");
@@ -621,27 +768,21 @@ void TrackRow::setup_ui() {
 
     // Duration
     if (options_.show_duration) {
-        int dur_min = track_.duration / 60;
-        int dur_sec = track_.duration % 60;
-        char dur_str[16];
-        snprintf(dur_str, sizeof(dur_str), "%d:%02d", dur_min, dur_sec);
-        duration_label_.reset(gtk_label_new(dur_str));
+        duration_label_.reset(gtk_label_new(""));
         g_object_ref_sink(duration_label_.get());
         gtk_widget_add_css_class(duration_label_.get(), "track-row-duration");
         gtk_label_set_xalign(GTK_LABEL(duration_label_.get()), 1.0);
         gtk_widget_set_size_request(duration_label_.get(),
                                     track_list_metrics::kDurationWidth, -1);
         gtk_widget_set_valign(duration_label_.get(), GTK_ALIGN_CENTER);
-        set_track_column_role(duration_label_.get(),
-                              TrackColumnRole::Duration);
+        set_track_column_role(duration_label_.get(), TrackColumnRole::Duration);
         gtk_widget_set_visible(duration_label_.get(), TRUE);
         gtk_box_append(GTK_BOX(box), duration_label_.get());
     }
 
     // Play count
     if (options_.show_play_count) {
-        const std::string plays_text = std::to_string(track_.play_count);
-        play_count_label_.reset(gtk_label_new(plays_text.c_str()));
+        play_count_label_.reset(gtk_label_new(""));
         g_object_ref_sink(play_count_label_.get());
         gtk_widget_add_css_class(play_count_label_.get(),
                                  "track-row-play-count");
@@ -650,8 +791,7 @@ void TrackRow::setup_ui() {
                                     track_list_metrics::kPlayCountWidth, -1);
         gtk_widget_set_valign(play_count_label_.get(), GTK_ALIGN_CENTER);
         gtk_widget_set_tooltip_text(play_count_label_.get(), "Play count");
-        set_track_column_role(play_count_label_.get(),
-                              TrackColumnRole::PlayCount);
+        set_track_column_role(play_count_label_.get(), TrackColumnRole::PlayCount);
         gtk_widget_set_visible(play_count_label_.get(), TRUE);
         gtk_box_append(GTK_BOX(box), play_count_label_.get());
     }
@@ -665,13 +805,8 @@ void TrackRow::setup_ui() {
                                     track_list_metrics::kLikeButtonSize,
                                     track_list_metrics::kLikeButtonSize);
         gtk_widget_add_css_class(like_button_.get(), "track-row-like-button");
-        if (liked_) gtk_widget_add_css_class(like_button_.get(), "liked");
-        const std::string like_label =
-            std::string(liked_ ? "Unlike " : "Like ") + track_.title;
-        gtk_widget_set_tooltip_text(like_button_.get(), like_label.c_str());
-        accessibility::set_label(like_button_.get(), like_label.c_str());
         GtkWidget* like_icon = gtk_image_new_from_icon_name(
-            liked_ ? "starred-symbolic" : "non-starred-symbolic");
+            "non-starred-symbolic");
         gtk_image_set_pixel_size(GTK_IMAGE(like_icon),
                                  track_list_metrics::kLikeIconSize);
         gtk_button_set_child(GTK_BUTTON(like_button_.get()), like_icon);
@@ -700,11 +835,6 @@ void TrackRow::setup_ui() {
 
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(widget_.get()), box);
 
-    const std::string track_label =
-        track_.title + " by " +
-        (track_.artist.empty() ? "Unknown Artist" : track_.artist);
-    accessibility::set_label(widget_.get(), track_label.c_str());
-
     g_signal_connect(widget_.get(), "activate",
                      G_CALLBACK(on_row_activated), this);
 
@@ -718,6 +848,7 @@ void TrackRow::setup_ui() {
     g_signal_connect(click_gesture, "released", G_CALLBACK(on_released), this);
     gtk_widget_add_controller(widget_.get(), GTK_EVENT_CONTROLLER(click_gesture));
 }
+
 
 void TrackRow::update_playing_state(const std::string& track_id, bool playing) {
     for (TrackRow* row : live_rows_) {
@@ -755,26 +886,22 @@ void TrackRow::set_liked(bool liked) {
     accessibility::set_label(like_button_.get(), like_label.c_str());
     GtkWidget* child = gtk_button_get_child(GTK_BUTTON(like_button_.get()));
     if (GTK_IS_IMAGE(child)) {
-        // Reuse existing image widget, just change the icon name
         gtk_image_set_from_icon_name(GTK_IMAGE(child),
                                      liked_ ? "starred-symbolic" : "non-starred-symbolic");
     } else {
-        // Fallback: create new icon if child is not an image
         GtkWidget* new_icon = gtk_image_new_from_icon_name(
             liked_ ? "starred-symbolic" : "non-starred-symbolic");
         gtk_image_set_pixel_size(GTK_IMAGE(new_icon),
                                   track_list_metrics::kLikeIconSize);
         gtk_button_set_child(GTK_BUTTON(like_button_.get()), new_icon);
-        // gtk_button_set_child() automatically unrefs the old child
     }
 }
 
 void TrackRow::on_like_clicked(GtkButton* button, gpointer user_data) {
     (void)button;
     TrackRow* self = static_cast<TrackRow*>(user_data);
+    if (!self) return;
     const bool liked = !self->liked_;
-    // Flip the star immediately; the deferred library-changed refresh will
-    // rebuild any page whose contents depend on the like state.
     update_liked_state(self->track_.id, liked);
     if (self->like_cb_) self->like_cb_(self->track_, liked);
 }
@@ -783,17 +910,15 @@ void TrackRow::on_like_pressed(GtkGestureClick* gesture, int n_press,
                                double x, double y, gpointer user_data) {
     (void)gesture; (void)n_press; (void)x; (void)y;
     TrackRow* self = static_cast<TrackRow*>(user_data);
-    self->last_like_press_time_ = g_get_monotonic_time();
+    if (self) self->last_like_press_time_ = g_get_monotonic_time();
 }
 
 void TrackRow::on_row_activated(GtkListBoxRow* row, gpointer user_data) {
     (void)row;
     TrackRow* self = static_cast<TrackRow*>(user_data);
-    // A press on the trailing star, or a click already handled by the row
-    // gesture, must not trigger a second playback.
+    if (!self) return;
     if (g_get_monotonic_time() - self->last_like_press_time_ < 300000) return;
     if (g_get_monotonic_time() - self->last_row_play_time_ < 300000) return;
-    // If gesture already handled this click, don't double-fire.
     if (self->gesture_triggered_) {
         self->gesture_triggered_ = false;
         return;
@@ -805,7 +930,7 @@ gboolean TrackRow::on_pressed(GtkGestureClick* gesture, int n_press,
                               double x, double y, gpointer user_data) {
     (void)gesture; (void)n_press; (void)x; (void)y;
     TrackRow* self = static_cast<TrackRow*>(user_data);
-    self->animate_press(true);
+    if (self) self->animate_press(true);
     return FALSE;
 }
 
@@ -813,11 +938,8 @@ gboolean TrackRow::on_released(GtkGestureClick* gesture, int n_press,
                                double x, double y, gpointer user_data) {
     (void)n_press; (void)x; (void)y;
     TrackRow* self = static_cast<TrackRow*>(user_data);
+    if (!self) return FALSE;
     self->animate_press(false);
-
-    // The row-level press gesture claims the click, so GtkListBoxRow's
-    // "activate" signal is not reliable here. Drive playback from the gesture
-    // itself; the trailing star has its own gesture and guard below.
     if (gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture)) !=
         GDK_BUTTON_PRIMARY) {
         return FALSE;
@@ -825,13 +947,11 @@ gboolean TrackRow::on_released(GtkGestureClick* gesture, int n_press,
     if (g_get_monotonic_time() - self->last_like_press_time_ < 300000) {
         return FALSE;
     }
-    // Mark that gesture handled this click; prevents on_row_activated from double-firing.
     self->gesture_triggered_ = true;
     self->last_row_play_time_ = g_get_monotonic_time();
     if (self->play_cb_) self->play_cb_(self->track_);
     return FALSE;
 }
-
 void TrackRow::animate_press(bool press) {
     // Use CSS class for press effect
     if (press) {

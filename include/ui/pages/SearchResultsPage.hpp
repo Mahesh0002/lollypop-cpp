@@ -22,6 +22,7 @@
 #include <array>
 #include <unordered_set>
 #include <map>
+#include <set>
 #include <optional>
 
 #include "ui/components/LibraryPage.hpp"
@@ -101,6 +102,7 @@ private:
         size_t track_count = 0;
         std::string artwork_path;
         std::vector<std::string> track_ids;
+        std::set<std::string> albums;  // unique album names per genre
     };
 
     // Use global types from types.hpp for Album, Artist, Playlist
@@ -177,6 +179,7 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_state_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_title_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_desc_;
+    std::unique_ptr<GtkWidget, WidgetDeleter> empty_actions_box_;  // action buttons for empty states
     std::unique_ptr<GtkWidget, WidgetDeleter> top_hero_widget_;
     std::unique_ptr<GtkWidget, WidgetDeleter> browse_page_;
     GtkWidget* browse_tracks_ = nullptr;
@@ -457,6 +460,7 @@ private:
     size_t track_index_of(const std::string& track_id) const;
     void show_empty_state(const std::string& message);
     void show_cloud_empty_state(const std::string& message);
+    void add_empty_action(const char* label, std::function<void()> cb);
     void apply_cloud_library_results(uint64_t generation, std::vector<Track>&& tracks);
     void apply_sectioned_results(uint64_t generation, std::vector<Track>&& tracks);  // Legacy
     void rebuild_list();  // Legacy

@@ -401,6 +401,14 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_visible(empty_desc_.get(), TRUE);
     gtk_box_append(GTK_BOX(empty_state_.get()), empty_desc_.get());
 
+    // Action buttons for empty states (Retry, Refresh, etc.) - shown conditionally.
+    empty_actions_box_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12));
+    g_object_ref_sink(empty_actions_box_.get());
+    gtk_widget_set_halign(empty_actions_box_.get(), GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(empty_actions_box_.get(), GTK_ALIGN_CENTER);
+    gtk_widget_set_visible(empty_actions_box_.get(), FALSE);
+    gtk_box_append(GTK_BOX(empty_state_.get()), empty_actions_box_.get());
+
     // Initial content is the browse landing page; sections fill in async.
     setup_browse();
     set_content(browse_page_.get());
@@ -457,8 +465,8 @@ void SearchResultsPage::setup_browse() {
             gtk_widget_add_css_class(container, "home-album-grid");
             gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(container), GTK_SELECTION_NONE);
             gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(container), TRUE);
-            gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(container), 5);
-            gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(container), 5);
+            gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(container), 2);
+            gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(container), 8);
             gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(container), 16);
             gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(container), 16);
             gtk_widget_set_halign(container, GTK_ALIGN_FILL);
@@ -1848,7 +1856,15 @@ void SearchResultsPage::populate_album_tiles(SearchSectionType type, const std::
             on_album_play_toggled(a);
         });
         tile->set_favorite_query_callback([this, &album](const Album& a) {
-            return favourite_album_ids_.count(a.id) != 0;
+            // Match by real ID first, then by (title, artist) for cloud/synthetic IDs.
+            if (favourite_album_ids_.count(a.id) != 0) return true;
+            if (library_service_) {
+                auto fav_albums = library_service_->get_favourite_albums();
+                for (const auto& fa : fav_albums) {
+                    if (fa.title == a.title && fa.artist == a.artist) return true;
+                }
+            }
+            return false;
         });
         tile->set_favorite_toggle_callback([this](const Album& a) {
             if (library_service_) {
@@ -1890,6 +1906,18 @@ void SearchResultsPage::populate_album_tiles(SearchSectionType type, const std::
         }
         if (highlighted_artist != album.artist) {
             gtk_label_set_markup(GTK_LABEL(tile->get_artist_label()), highlighted_artist.c_str());
+        }
+
+        // Set playing state if any track from this album is currently playing (#25).
+        if (auto* backend = main_window_->get_backend()) {
+            if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
+                if (player->is_playing()) {
+                    const Track& current = player->get_current_track();
+                    if (std::find(album.track_ids.begin(), album.track_ids.end(), current.id) != album.track_ids.end()) {
+                        tile->set_playing(true);
+                    }
+                }
+            }
         }
 
         GtkWidget* w = tile->get_widget();
@@ -1978,6 +2006,15 @@ void SearchResultsPage::populate_artist_tiles(SearchSectionType type, const std:
             gtk_label_set_markup(GTK_LABEL(tile->get_name_label()), highlighted_name.c_str());
         }
 
+        // Set playing state if any track by this artist is currently playing (#25).
+        if (auto* backend = main_window_->get_backend()) {
+            if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
+                if (player->is_playing() && player->get_current_track().artist == artist.name) {
+                    tile->set_playing(true);
+                }
+            }
+        }
+
         GtkWidget* w = tile->get_widget();
         safe_flow_box_append(flow_box, w);
         section.artist_tiles.push_back(std::move(tile));
@@ -2003,15 +2040,38 @@ void SearchResultsPage::connect_tile_scroll_lazy_loading(SearchSectionType type)
     GtkAdjustment* adjustment = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(parent));
     if (!adjustment) return;
 
-    // Store adjustment reference for this section
+    // Disconnect any previous handler for this section to avoid duplicates.
+    guint* old_id = reinterpret_cast<guint*>(
+        g_object_get_data(G_OBJECT(section.container), "scroll-handler-id"));
+    if (old_id && *old_id != 0) {
+        g_signal_handler_disconnect(adjustment, *old_id);
+        delete old_id;
+    }
+
+    // Store adjustment reference for this section (balanced with unref below).
     g_object_set_data(G_OBJECT(section.container), "scroll-adjustment", adjustment);
     g_object_ref(adjustment);
 
-    g_signal_connect(adjustment, "value-changed",
-        G_CALLBACK(+[](GtkAdjustment* adj, gpointer ud) {
-            auto* self = static_cast<SearchResultsPage*>(ud);
-            self->update_visible_artwork_for_section(SearchSectionType::Albums);
-        }), this);
+    // Store handler id with destroy-notify to free the guint on disconnect.
+    guint* handler_id = new guint(g_signal_connect_data(adjustment, "value-changed",
+        reinterpret_cast<GCallback>(+[](GtkAdjustment* adj, gpointer ud) {
+            auto* ctx = static_cast<std::pair<SearchResultsPage*, SearchSectionType>*>(ud);
+            ctx->first->update_visible_artwork_for_section(ctx->second);
+        }), new std::pair<SearchResultsPage*, SearchSectionType>(this, type),
+        [](gpointer ud, GClosure*) {
+            auto* p = static_cast<std::pair<SearchResultsPage*, SearchSectionType>*>(ud);
+            delete p;
+        }, (GConnectFlags)0));
+    g_object_set_data(G_OBJECT(section.container), "scroll-handler-id", handler_id);
+
+    // Balance the ref when the container is destroyed.
+    g_object_weak_ref(G_OBJECT(section.container), reinterpret_cast<GWeakNotify>(+[](GObject*, gpointer ud) {
+        auto* adj = static_cast<GtkAdjustment*>(ud);
+        if (adj) g_object_unref(adj);
+    }), adjustment);
+
+    // Initial visible-range update.
+    update_visible_artwork_for_section(type);
 }
 
 void SearchResultsPage::update_visible_artwork_for_section(SearchSectionType type) {
@@ -2026,8 +2086,18 @@ void SearchResultsPage::update_visible_artwork_for_section(SearchSectionType typ
     double page_size = gtk_adjustment_get_page_size(adjustment);
     if (page_size <= 0) page_size = 300 * 2;
 
-    // Calculate visible range (same as AlbumsPage)
-    int columns = 6; // Approximate, could compute from allocation
+    // Compute columns from flow box allocation instead of hardcoding 6.
+    GtkWidget* container = section.container;
+    int columns = 6;
+    if (GTK_IS_FLOW_BOX(container)) {
+        GtkAllocation alloc;
+        gtk_widget_get_allocation(container, &alloc);
+        if (alloc.width > 0) {
+            // Each tile is ~300px + spacing; estimate columns from width.
+            columns = std::max(1, alloc.width / 320);
+        }
+    }
+
     int row_height = 300 + 20; // tile + gap
 
     int first_row = std::max(0, static_cast<int>(std::floor(value / row_height)) - 1);
@@ -2059,6 +2129,9 @@ void SearchResultsPage::render_songs_section(const std::vector<Track>& tracks) {
 
     gtk_widget_set_visible(section.container, TRUE);
     gtk_widget_set_visible(section.empty_state, FALSE);
+
+    // Section header with count + View All
+    create_section_header(SearchSectionType::Songs, "Songs", tracks.size());
 
     // Populate track rows (simple list, no column headers for now)
     populate_track_rows(SearchSectionType::Songs, tracks);
@@ -2112,6 +2185,15 @@ void SearchResultsPage::populate_track_rows(SearchSectionType type, const std::v
         row->set_like_callback([this](const Track& t, bool liked) {
             on_track_liked(t, liked);
         });
+
+        // Set playing state so the row shows active for the currently playing track (#25).
+        if (auto* backend = main_window_->get_backend()) {
+            if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
+                if (player->is_playing() && player->get_current_track().id == track.id) {
+                    row->set_playing(true);
+                }
+            }
+        }
 
         GtkWidget* w = row->get_widget();
         safe_list_box_append(list_box, w);
@@ -2646,27 +2728,11 @@ std::vector<Artist> SearchResultsPage::extract_artists_from_tracks(const std::ve
 }
 
 std::vector<Playlist> SearchResultsPage::extract_playlists_from_tracks(const std::vector<Track>& tracks) {
-    // Search playlists by name matching query
-    if (!library_service_) return {};
-    auto all_playlists = library_service_->get_all_playlists();
-    std::vector<Playlist> matched;
-
-    std::string lower_query = current_query_;
-    std::transform(lower_query.begin(), lower_query.end(), lower_query.begin(), ::tolower);
-
-    for (auto& pl : all_playlists) {
-        std::string lower_name = pl.name;
-        std::transform(lower_name.begin(), lower_name.end(), lower_name.begin(), ::tolower);
-        if (lower_name.find(lower_query) != std::string::npos) {
-            Playlist playlist;
-            playlist.id = pl.id;
-            playlist.name = pl.name;
-            playlist.track_ids = pl.track_ids;
-            matched.push_back(std::move(playlist));
-        }
-    }
-
-    return matched;
+    // Search results are cloud-only; playlists are a local-library concept.
+    // Do not mix local playlists into cloud results (#23). Return empty so
+    // the Playlists section shows no results for cloud searches.
+    (void)tracks;
+    return {};
 }
 
 std::vector<SearchResultsPage::GenreEntry> SearchResultsPage::extract_genres_from_tracks(const std::vector<Track>& tracks) {
@@ -2680,14 +2746,13 @@ std::vector<SearchResultsPage::GenreEntry> SearchResultsPage::extract_genres_fro
         entry.track_ids.push_back(track.id);
         if (entry.artwork_path.empty()) entry.artwork_path = track.artwork_path;
         if (!track.album.empty()) {
-            // Count unique albums per genre
-            // Simplified - would need proper album deduplication
+            entry.albums.insert(track.album);
         }
     }
 
     std::vector<GenreEntry> genres;
     for (auto& [_, entry] : genre_map) {
-        entry.album_count = 0; // Calculate properly if needed
+        entry.album_count = entry.albums.size();
         genres.push_back(std::move(entry));
     }
 
@@ -2805,6 +2870,13 @@ void SearchResultsPage::apply_sectioned_results_enhanced(uint64_t generation, st
     auto artists = extract_artists_from_tracks(tracks);
     auto playlists = extract_playlists_from_tracks(tracks);
     auto genres = extract_genres_from_tracks(tracks);
+
+    // Populate favourite album IDs so heart icons reflect local favourites.
+    favourite_album_ids_.clear();
+    if (library_service_) {
+        auto fav_albums = library_service_->get_favourite_albums();
+        for (const auto& fa : fav_albums) favourite_album_ids_.insert(fa.id);
+    }
 
     // Top Results (first 5 tracks)
     const auto top_count = std::min<size_t>(5, tracks.size());
@@ -3162,15 +3234,27 @@ void SearchResultsPage::search(const std::string& query) {
     set_search_spinner(true);
     update_header_expansion();
 
-    // Show loading skeletons while worker runs
+    // Show loading skeletons only for the active section (not all sections).
+    // Only one stack page is visible at a time; showing skeletons everywhere
+    // (Finding #25) causes misleading loading indicators for off-screen sections.
     for (auto& section : sections_) {
-        if (section.visible && section.loading_skeleton) {
+        bool is_active_section = false;
+        switch (config_.scope) {
+            case SearchScope::All:    is_active_section = (section.type == SearchSectionType::Songs); break;
+            case SearchScope::Songs:  is_active_section = (section.type == SearchSectionType::Songs); break;
+            case SearchScope::Albums: is_active_section = (section.type == SearchSectionType::Albums); break;
+            case SearchScope::Artists: is_active_section = (section.type == SearchSectionType::Artists); break;
+            case SearchScope::Playlists: is_active_section = (section.type == SearchSectionType::Playlists); break;
+            case SearchScope::Genres: is_active_section = (section.type == SearchSectionType::Genres); break;
+        }
+        if (!is_active_section) continue;
+        if (section.loading_skeleton) {
             gtk_widget_set_visible(section.loading_skeleton, TRUE);
         }
-        if (section.visible && section.container) {
+        if (section.container) {
             gtk_widget_set_visible(section.container, FALSE);
         }
-        if (section.visible && section.empty_state) {
+        if (section.empty_state) {
             gtk_widget_set_visible(section.empty_state, FALSE);
         }
     }
@@ -3336,6 +3420,52 @@ void SearchResultsPage::show_cloud_empty_state(const std::string& message) {
         gtk_label_set_text(GTK_LABEL(empty_desc_.get()), message.c_str());
     }
     set_content(empty_state_.get());
+
+    // Action buttons based on the empty-state cause.
+    if (auto* box = empty_actions_box_.get()) {
+        while (GtkWidget* child = gtk_widget_get_first_child(box)) {
+            gtk_widget_unparent(child);
+        }
+    }
+    gtk_widget_set_visible(empty_actions_box_.get(), FALSE);
+
+    bool has_backend = backend_controller_ != nullptr;
+    bool has_remote = has_backend && backend_controller_->get_remote_service() != nullptr;
+    bool remote_enabled = has_remote && backend_controller_->get_remote_service()->enabled();
+    bool catalogue_synced = remote_enabled && backend_controller_->get_remote_service()->catalogue() &&
+                            backend_controller_->get_remote_service()->catalogue()->has_snapshot();
+
+    if (!has_backend) {
+        add_empty_action("Open Settings", [this] {
+            if (auto* ml = main_window_->get_middle_library()) ml->set_active_page("settings");
+        });
+    } else if (!has_remote) {
+        add_empty_action("Open Settings", [this] {
+            if (auto* ml = main_window_->get_middle_library()) ml->set_active_page("settings");
+        });
+    } else if (!remote_enabled) {
+        add_empty_action("Enable Cloud Library", [this] {
+            if (auto* ml = main_window_->get_middle_library()) ml->set_active_page("settings");
+        });
+        add_empty_action("Refresh Catalogue", [this] {
+            auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
+            CancellationToken cancel_token(cancel_flag);
+            if (auto* rs = backend_controller_->get_remote_service())
+                rs->refresh_catalogue(cancel_token);
+        });
+    } else if (!catalogue_synced) {
+        add_empty_action("Refresh Catalogue", [this] {
+            auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
+            CancellationToken cancel_token(cancel_flag);
+            if (auto* rs = backend_controller_->get_remote_service())
+                rs->refresh_catalogue(cancel_token);
+        });
+    } else {
+        add_empty_action("Retry", [this] {
+            if (!current_query_.empty()) search(current_query_);
+            else load_cloud_library();
+        });
+    }
 
     cancel_active_search();
     set_search_spinner(false);
@@ -3909,10 +4039,39 @@ void SearchResultsPage::show_empty_state(const std::string& message) {
         gtk_label_set_text(GTK_LABEL(empty_desc_.get()), message.c_str());
     }
     set_content(empty_state_.get());
-    
+
+    // Action button: retry the same search
+    // GTK 4 has no gtk_box_remove_all; unparent children one by one.
+    if (auto* box = empty_actions_box_.get()) {
+        while (GtkWidget* child = gtk_widget_get_first_child(box)) {
+            gtk_widget_unparent(child);
+        }
+    }
+    add_empty_action("Retry", [this] {
+        if (!current_query_.empty()) search(current_query_);
+    });
+    gtk_widget_set_visible(empty_actions_box_.get(), !current_query_.empty());
+
     // Keep expansion state consistent with current mode.
     is_searching_ = false;
     update_header_expansion();
+}
+
+void SearchResultsPage::add_empty_action(const char* label, std::function<void()> cb) {
+    GtkWidget* btn = gtk_button_new_with_label(label);
+    gtk_widget_add_css_class(btn, "flat");
+    gtk_widget_set_hexpand(btn, FALSE);
+    gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
+    gtk_widget_set_visible(btn, TRUE);
+    auto* ctx = new std::pair<SearchResultsPage*, std::function<void()>>(this, std::move(cb));
+    g_signal_connect_data(btn, "clicked",
+        reinterpret_cast<GCallback>(+[](GtkButton*, gpointer ud) {
+            auto* p = static_cast<std::pair<SearchResultsPage*, std::function<void()>>*>(ud);
+            if (p->second) p->second();
+        }), ctx,
+        [](gpointer ud, GClosure*) { delete static_cast<std::pair<SearchResultsPage*, std::function<void()>>*>(ud); },
+        (GConnectFlags)0);
+    gtk_box_append(GTK_BOX(empty_actions_box_.get()), btn);
 }
 
 void SearchResultsPage::handle_scroll(GtkAdjustment* adjustment) {

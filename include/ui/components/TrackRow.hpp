@@ -75,6 +75,7 @@ public:
 
     TrackRow(MainWindow* main_window, const Track& track, int track_number,
              TrackRowOptions options = {});
+    TrackRow(MainWindow* main_window, TrackRowOptions options = {});
     ~TrackRow();
 
     TrackRow(const TrackRow&) = delete;
@@ -94,6 +95,14 @@ public:
     void set_playing(bool playing);
     void set_liked(bool liked);
     void set_queue_position(int position);  // For queue page: update track number display
+
+    /// Bind track data to the row's widgets. Called by GtkListItemFactory on bind.
+    void bind_track(const Track& track, int track_number);
+
+    /// Unbind track data from the row's widgets. Called by GtkListItemFactory on unbind.
+    void unbind_track();
+
+    const Track& track() const { return track_; }
 
     /// Refresh every live row when playback changes. Safe on the main context.
     static void update_playing_state(const std::string& track_id, bool playing);
