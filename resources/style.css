@@ -2211,6 +2211,25 @@ scrollbar button {
     box-shadow: 0 1px 0 var(--border-subtle);
 }
 
+/* Compact expanded header: reduce vertical bulk when chips/pills/label are shown */
+.search-sticky-header.search-header-expanded .search-filter-chips,
+.search-sticky-header.search-header-expanded .search-scope-pills {
+    margin-top: 4px;
+    margin-bottom: 4px;
+}
+
+.search-sticky-header.search-header-expanded .search-filter-chip,
+.search-sticky-header.search-header-expanded .search-scope-pill {
+    min-height: 28px;
+    padding: 0 10px;
+    font-size: var(--font-caption);
+}
+
+.search-sticky-header.search-header-expanded .search-query-label {
+    font-size: var(--font-caption2);
+    padding: 2px 0;
+}
+
 .search-header-row {
     /* Search entry row */
 }
@@ -2260,6 +2279,13 @@ scrollbar button {
     background-color: var(--bg-hover);
 }
 
+.search-header-upload:focus-visible {
+    background-color: var(--accent-color);
+    color: var(--text-inverse);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+    outline: none;
+}
+
 .search-header-history {
     min-width: 40px;
     min-height: 40px;
@@ -2268,6 +2294,13 @@ scrollbar button {
 
 .search-header-history:hover {
     background-color: var(--bg-hover);
+}
+
+.search-header-history:focus-visible {
+    background-color: var(--accent-color);
+    color: var(--text-inverse);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+    outline: none;
 }
 
 .search-match {
@@ -2300,6 +2333,11 @@ scrollbar button {
     color: var(--text-primary);
 }
 
+.search-filter-chip:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
 .search-scope-pills {
     margin-top: 4px;
     margin-bottom: 8px;
@@ -2319,6 +2357,11 @@ scrollbar button {
 .search-scope-pill:hover {
     background-color: var(--bg-hover);
     color: var(--text-primary);
+}
+
+.search-scope-pill:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .search-scope-pill.active,

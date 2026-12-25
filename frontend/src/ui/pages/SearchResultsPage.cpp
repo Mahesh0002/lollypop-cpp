@@ -279,18 +279,10 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_margin_bottom(filter_chips_box_.get(), 8);
     gtk_widget_set_visible(filter_chips_box_.get(), TRUE);
     setup_filter_chips();
-    {
-        GtkWidget* rev = gtk_revealer_new();
-        gtk_revealer_set_transition_type(GTK_REVEALER(rev), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
-        gtk_revealer_set_transition_duration(GTK_REVEALER(rev), 220);
-        gtk_revealer_set_reveal_child(GTK_REVEALER(rev), FALSE);
-        gtk_revealer_set_child(GTK_REVEALER(rev), filter_chips_box_.get());
-        gtk_widget_set_visible(rev, TRUE);
-        g_object_set_data(G_OBJECT(sticky_header_.get()), "filter-revealer", rev);
-        gtk_box_append(GTK_BOX(sticky_header_.get()), rev);
-    }
+    // Filter chips are persistent controls (not hover-only) for discoverability.
+    gtk_box_append(GTK_BOX(sticky_header_.get()), filter_chips_box_.get());
 
-    // --- Scope Pills Row - revealed on hover/active ---
+    // --- Scope Pills Row - always visible for discoverability ---
     scope_pills_box_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6));
     g_object_ref_sink(scope_pills_box_.get());
     gtk_widget_add_css_class(scope_pills_box_.get(), "search-scope-pills");
@@ -299,16 +291,8 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_margin_bottom(scope_pills_box_.get(), 8);
     gtk_widget_set_visible(scope_pills_box_.get(), TRUE);
     setup_scope_pills();
-    {
-        GtkWidget* rev = gtk_revealer_new();
-        gtk_revealer_set_transition_type(GTK_REVEALER(rev), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
-        gtk_revealer_set_transition_duration(GTK_REVEALER(rev), 240);
-        gtk_revealer_set_reveal_child(GTK_REVEALER(rev), FALSE);
-        gtk_revealer_set_child(GTK_REVEALER(rev), scope_pills_box_.get());
-        gtk_widget_set_visible(rev, TRUE);
-        g_object_set_data(G_OBJECT(sticky_header_.get()), "scope-revealer", rev);
-        gtk_box_append(GTK_BOX(sticky_header_.get()), rev);
-    }
+    // Scope pills are persistent controls (not hover-only) for discoverability.
+    gtk_box_append(GTK_BOX(sticky_header_.get()), scope_pills_box_.get());
 
     // --- Query Label (shows "Results for 'query'") - revealed on hover/active ---
     query_label_.reset(gtk_label_new(""));
@@ -1566,11 +1550,10 @@ void SearchResultsPage::show_recent_queries_popover() {
 // ============================================================================
 
 void SearchResultsPage::setup_filter_chips() {
-    auto make_chip = [this](const char* label, const char* icon, const char* filter_id) {
+    auto make_chip = [this](const char* label, const char* filter_id) {
         GtkWidget* chip = gtk_check_button_new_with_label(label);
         gtk_widget_add_css_class(chip, "pill");
         gtk_widget_add_css_class(chip, "search-filter-chip");
-        gtk_check_button_set_active(GTK_CHECK_BUTTON(chip), true); // default
         g_signal_connect(chip, "toggled", G_CALLBACK(+[](GtkCheckButton* btn, gpointer ud) {
             auto* self = static_cast<SearchResultsPage*>(ud);
             const char* id = static_cast<const char*>(g_object_get_data(G_OBJECT(btn), "filter-id"));
@@ -1582,31 +1565,46 @@ void SearchResultsPage::setup_filter_chips() {
         return chip;
     };
 
-    GtkWidget* local_chip = make_chip("Local Library", "harddrive-symbolic", "local");
-    GtkWidget* cloud_chip = make_chip("Cloud Library", "cloud-symbolic", "cloud");
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(cloud_chip), config_.cloud_browse_mode);
-    GtkWidget* genres_chip = make_chip("Genres", "tag-symbolic", "genres");
+    GtkWidget* all_chip = make_chip("All Sources", "all");
+    GtkWidget* local_chip = make_chip("Local Library", "local");
+    GtkWidget* cloud_chip = make_chip("Cloud Library", "cloud");
 
+    // Set initial state from config
+    if (config_.source_filter == "local") {
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(local_chip), TRUE);
+    } else if (config_.source_filter == "cloud") {
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(cloud_chip), TRUE);
+    } else {
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(all_chip), TRUE);
+    }
+
+    gtk_box_append(GTK_BOX(filter_chips_box_.get()), all_chip);
     gtk_box_append(GTK_BOX(filter_chips_box_.get()), local_chip);
     gtk_box_append(GTK_BOX(filter_chips_box_.get()), cloud_chip);
-    gtk_box_append(GTK_BOX(filter_chips_box_.get()), genres_chip);
 }
 
 void SearchResultsPage::on_filter_chip_toggled(const std::string& filter, bool active) {
-    if (filter == "cloud") {
-        config_.cloud_browse_mode = active;
-        save_search_config();
-        if (current_query_.empty()) {
-            cloud_browse_mode_ = false;
-            show_browse();
+    if (!active) return;  // Only act on activation, deactivation is handled by exclusivity
+
+    // Deactivate other chips (mutual exclusivity)
+    GtkWidget* child = gtk_widget_get_first_child(filter_chips_box_.get());
+    while (child) {
+        const char* id = static_cast<const char*>(g_object_get_data(G_OBJECT(child), "filter-id"));
+        if (id && std::string(id) != filter) {
+            gtk_check_button_set_active(GTK_CHECK_BUTTON(child), false);
         }
-        return;
-    } else if (filter == "genres" && active) {
-        if (config_.scope == SearchScope::Songs || config_.scope == SearchScope::All) {
-            setup_genre_filter_popover(SearchSectionType::Songs);
-        }
+        child = gtk_widget_get_next_sibling(child);
     }
+
+    config_.source_filter = filter;
     save_search_config();
+
+    // Re-render existing results with the new source filter (no remote fetch).
+    if (!current_query_.empty()) {
+        re_render_with_scope();
+    } else if (cloud_browse_mode_) {
+        load_cloud_library();
+    }
 }
 
 // ============================================================================
@@ -1615,7 +1613,8 @@ void SearchResultsPage::on_filter_chip_toggled(const std::string& filter, bool a
 
 void SearchResultsPage::setup_scope_pills() {
     auto make_pill = [this](const char* label, const char* icon_name, SearchSectionType type) -> GtkWidget* {
-        GtkWidget* pill = gtk_button_new();
+        // Use GtkCheckButton for proper toggle semantics (accessible checked/unchecked state).
+        GtkWidget* pill = gtk_check_button_new();
         gtk_widget_add_css_class(pill, "pill");
         gtk_widget_add_css_class(pill, "search-scope-pill");
 
@@ -1643,10 +1642,32 @@ void SearchResultsPage::setup_scope_pills() {
         gtk_button_set_child(GTK_BUTTON(pill), box);
         g_object_set_data(G_OBJECT(pill), "scope-type", GINT_TO_POINTER(static_cast<int>(type)));
 
-        g_signal_connect(pill, "clicked", G_CALLBACK(+[](GtkButton* btn, gpointer ud) {
+        // Accessible label for icon-bearing pills
+        std::string acc_label = label;
+        accessibility::set_label(pill, acc_label.c_str());
+
+        g_signal_connect(pill, "toggled", G_CALLBACK(+[](GtkCheckButton* btn, gpointer ud) {
             auto* self = static_cast<SearchResultsPage*>(ud);
             auto type = static_cast<SearchSectionType>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "scope-type")));
-            self->on_scope_pill_clicked(type);
+            bool active = gtk_check_button_get_active(btn);
+            if (active) {
+                // Mutual exclusivity: deactivate all other pills (blocking their signals to avoid recursion).
+                GtkWidget* child = gtk_widget_get_first_child(self->scope_pills_box_.get());
+                while (child) {
+                    if (child != GTK_WIDGET(btn)) {
+                        g_signal_handlers_block_matched(child, G_SIGNAL_MATCH_ID, 0, 0, nullptr, nullptr, nullptr);
+                        gtk_check_button_set_active(GTK_CHECK_BUTTON(child), FALSE);
+                        g_signal_handlers_unblock_matched(child, G_SIGNAL_MATCH_ID, 0, 0, nullptr, nullptr, nullptr);
+                    }
+                    child = gtk_widget_get_next_sibling(child);
+                }
+                self->on_scope_pill_selected(type);
+            } else {
+                // Deactivating the currently active pill: re-activate it so there's always one active.
+                g_signal_handlers_block_matched(GTK_WIDGET(btn), G_SIGNAL_MATCH_ID, 0, 0, nullptr, nullptr, nullptr);
+                gtk_check_button_set_active(btn, TRUE);
+                g_signal_handlers_unblock_matched(GTK_WIDGET(btn), G_SIGNAL_MATCH_ID, 0, 0, nullptr, nullptr, nullptr);
+            }
         }), this);
 
         gtk_widget_set_visible(pill, TRUE);
@@ -1668,23 +1689,24 @@ void SearchResultsPage::setup_scope_pills() {
     gtk_box_append(GTK_BOX(scope_pills_box_.get()), genres_pill);
 }
 
-void SearchResultsPage::on_scope_pill_clicked(SearchSectionType type) {
-    // Map to SearchScope
+void SearchResultsPage::on_scope_pill_selected(SearchSectionType type) {
+    // Map section type to SearchScope
     SearchScope scope = SearchScope::All;
     switch (type) {
-        case SearchSectionType::Songs: scope = SearchScope::Songs; break;
-        case SearchSectionType::Albums: scope = SearchScope::Albums; break;
-        case SearchSectionType::Artists: scope = SearchScope::Artists; break;
-        // Playlists/Genres not in SearchScope enum - handle separately
+        case SearchSectionType::Songs:    scope = SearchScope::Songs;    break;
+        case SearchSectionType::Albums:   scope = SearchScope::Albums;   break;
+        case SearchSectionType::Artists:  scope = SearchScope::Artists;  break;
+        case SearchSectionType::Playlists: scope = SearchScope::Playlists; break;
+        case SearchSectionType::Genres:   scope = SearchScope::Genres;   break;
     }
 
-    if (scope != SearchScope::All) {
-        config_.scope = scope;
-        save_search_config();
-        set_scope(scope);
-    }
+    config_.scope = scope;
+    save_search_config();
 
-    // Show corresponding section
+    // Local re-render: switch scope and re-render already-fetched results.
+    // No remote search is re-run (fixes #14: scope switch resets scroll + re-fetches).
+    set_scope(scope);
+
     show_section(type);
     update_scope_pill_counts();
 }
@@ -1741,7 +1763,9 @@ void SearchResultsPage::update_scope_pill_counts() {
         } else {
             is_active = (scope_ == SearchScope::Songs && st == SearchSectionType::Songs) ||
                          (scope_ == SearchScope::Albums && st == SearchSectionType::Albums) ||
-                         (scope_ == SearchScope::Artists && st == SearchSectionType::Artists);
+                         (scope_ == SearchScope::Artists && st == SearchSectionType::Artists) ||
+                         (scope_ == SearchScope::Playlists && st == SearchSectionType::Playlists) ||
+                         (scope_ == SearchScope::Genres && st == SearchSectionType::Genres);
         }
         // Also mark active if this section is currently visible (for Playlists/Genres clicks)
         if (stack_) {
@@ -1760,11 +1784,8 @@ void SearchResultsPage::update_scope_pill_counts() {
             }
         }
 
-        if (is_active) {
-            gtk_widget_add_css_class(child, "active");
-        } else {
-            gtk_widget_remove_css_class(child, "active");
-        }
+        // Use toggle-button state (proper toggle semantics for a11y), not just a CSS class.
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(child), is_active ? TRUE : FALSE);
 
         child = gtk_widget_get_next_sibling(child);
     }
@@ -2797,7 +2818,7 @@ void SearchResultsPage::apply_sectioned_results_enhanced(uint64_t generation, st
             render_artists_section(tracks);
             render_playlists_section(playlists);
             render_genres_section(genres);
-            show_section(SearchSectionType::Songs); // combined "All" view not implemented; show songs
+            show_section(SearchSectionType::Songs); // combined "All" view: show songs first
             break;
         case SearchScope::Songs:
             render_songs_section(tracks);
@@ -2810,6 +2831,14 @@ void SearchResultsPage::apply_sectioned_results_enhanced(uint64_t generation, st
         case SearchScope::Artists:
             render_artists_section(tracks);
             show_section(SearchSectionType::Artists);
+            break;
+        case SearchScope::Playlists:
+            render_playlists_section(playlists);
+            show_section(SearchSectionType::Playlists);
+            break;
+        case SearchScope::Genres:
+            render_genres_section(genres);
+            show_section(SearchSectionType::Genres);
             break;
     }
 
@@ -2849,8 +2878,16 @@ void SearchResultsPage::load_search_config() {
         if (strcmp(scope, "songs") == 0) config_.scope = SearchScope::Songs;
         else if (strcmp(scope, "albums") == 0) config_.scope = SearchScope::Albums;
         else if (strcmp(scope, "artists") == 0) config_.scope = SearchScope::Artists;
+        else if (strcmp(scope, "playlists") == 0) config_.scope = SearchScope::Playlists;
+        else if (strcmp(scope, "genres") == 0) config_.scope = SearchScope::Genres;
         else config_.scope = SearchScope::All;
         g_free(scope);
+    }
+
+    // Source filter
+    if (gchar* filter = g_key_file_get_string(key_file, group, "source_filter", nullptr)) {
+        config_.source_filter = filter;
+        g_free(filter);
     }
 
     // Sort
@@ -2935,8 +2972,13 @@ void SearchResultsPage::save_search_config() {
         case SearchScope::Songs: scope_str = "songs"; break;
         case SearchScope::Albums: scope_str = "albums"; break;
         case SearchScope::Artists: scope_str = "artists"; break;
+        case SearchScope::Playlists: scope_str = "playlists"; break;
+        case SearchScope::Genres: scope_str = "genres"; break;
     }
     g_key_file_set_string(key_file, group, "scope", scope_str);
+
+    // Source filter
+    g_key_file_set_string(key_file, group, "source_filter", config_.source_filter.c_str());
 
     // Sort
     g_key_file_set_string(key_file, group, "sort_column", config_.sort_column.c_str());
@@ -3309,14 +3351,92 @@ void SearchResultsPage::set_scope(SearchScope scope) {
     scope_ = scope;
     config_.scope = scope;
     save_search_config();
-    update_scope_buttons();
     update_scope_pill_counts();
-    // Re-render with new scope
-    if (!current_query_.empty()) {
-        search(current_query_);
-    } else if (cloud_browse_mode_) {
-        load_cloud_library();
+    // Local re-render: re-render already-fetched results for the new scope.
+    // No remote search is re-run (fixes #14: scope switch resets scroll + re-fetches).
+    re_render_with_scope();
+}
+
+void SearchResultsPage::re_render_with_scope() {
+    // Clear all sections first
+    for (auto& section : sections_) {
+        clear_section(section.type);
     }
+
+    // Build the track list to render from already-fetched data.
+    // Apply source filter if not "all".
+    std::vector<Track> filtered_tracks;
+    if (config_.source_filter == "cloud") {
+        for (const auto& t : songs_) {
+            if (g_str_has_prefix(t.id.c_str(), "remote:")) filtered_tracks.push_back(t);
+        }
+    } else if (config_.source_filter == "local") {
+        for (const auto& t : songs_) {
+            if (!g_str_has_prefix(t.id.c_str(), "remote:")) filtered_tracks.push_back(t);
+        }
+    } else {
+        filtered_tracks = songs_;
+    }
+
+    if (filtered_tracks.empty()) {
+        for (auto& section : sections_) {
+            if (section.visible) {
+                if (section.loading_skeleton) gtk_widget_set_visible(section.loading_skeleton, FALSE);
+                gtk_widget_set_visible(section.empty_state, TRUE);
+                gtk_widget_set_visible(section.container, FALSE);
+            }
+        }
+        show_empty_state("No results found for \"" + current_query_ + "\"");
+        update_scope_pill_counts();
+        return;
+    }
+
+    // Extract structured data from filtered tracks
+    auto albums = extract_albums_from_tracks(filtered_tracks);
+    auto artists = extract_artists_from_tracks(filtered_tracks);
+    auto playlists = extract_playlists_from_tracks(filtered_tracks);
+    auto genres = extract_genres_from_tracks(filtered_tracks);
+
+    // Render per section based on scope
+    switch (config_.scope) {
+        case SearchScope::All:
+            render_songs_section(filtered_tracks);
+            render_albums_section(filtered_tracks);
+            render_artists_section(filtered_tracks);
+            render_playlists_section(playlists);
+            render_genres_section(genres);
+            show_section(SearchSectionType::Songs);
+            break;
+        case SearchScope::Songs:
+            render_songs_section(filtered_tracks);
+            show_section(SearchSectionType::Songs);
+            break;
+        case SearchScope::Albums:
+            render_albums_section(filtered_tracks);
+            show_section(SearchSectionType::Albums);
+            break;
+        case SearchScope::Artists:
+            render_artists_section(filtered_tracks);
+            show_section(SearchSectionType::Artists);
+            break;
+        case SearchScope::Playlists:
+            render_playlists_section(playlists);
+            show_section(SearchSectionType::Playlists);
+            break;
+        case SearchScope::Genres:
+            render_genres_section(genres);
+            show_section(SearchSectionType::Genres);
+            break;
+    }
+
+    // Update scope pill counts
+    update_scope_pill_counts();
+
+    // Show the results stack
+    set_content(stack_.get());
+
+    // Keep header expanded when there are results
+    update_header_expansion();
 }
 
 void SearchResultsPage::update_scope_buttons() {

@@ -60,6 +60,8 @@ public:
     std::string get_page_id() const override { return "search"; }
 
     void search(const std::string& query);
+    // Re-render already-fetched results for the current scope without a remote fetch.
+    void re_render_with_scope();
     // Called by MiddleLibrary when the shared scroller moves.
     void handle_scroll(GtkAdjustment* adjustment);
     // Load cloud library content (shown when search query is empty).
@@ -89,7 +91,7 @@ public:
     void update_progress_wave(const Track& current_track);
 
 private:
-    enum class SearchScope { All, Songs, Albums, Artists };
+    enum class SearchScope { All, Songs, Albums, Artists, Playlists, Genres };
 
     enum class SearchSectionType { Songs, Albums, Artists, Playlists, Genres };
 
@@ -129,6 +131,7 @@ private:
 
     struct SearchConfig {
         SearchScope scope = SearchScope::All;
+        std::string source_filter = "all";  // "all", "local", "cloud"
         std::string sort_column = "title";
         bool sort_ascending = true;
         std::string genre_filter;
@@ -336,7 +339,7 @@ private:
     // Scope Pills
     void setup_scope_pills();
     void update_scope_pill_counts();
-    void on_scope_pill_clicked(SearchSectionType type);
+    void on_scope_pill_selected(SearchSectionType type);
 
     // Section Rendering
     void render_albums_section(const std::vector<Track>& tracks);
