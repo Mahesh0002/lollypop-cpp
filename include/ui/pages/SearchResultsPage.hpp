@@ -188,6 +188,7 @@ private:
     GtkWidget* browse_albums_ = nullptr;
     GtkWidget* browse_artists_ = nullptr;
     GtkWidget* browse_message_ = nullptr;
+    GtkWidget* browse_back_btn_ = nullptr;  // "← Back" from browse sub-page to Landing (#26)
     std::vector<std::unique_ptr<TrackRow>> browse_rows_;
     std::vector<std::unique_ptr<AppleAlbumTile>> browse_tiles_;
     std::vector<std::unique_ptr<AppleArtistTile>> browse_artist_tiles_;
@@ -211,6 +212,7 @@ private:
     GtkWidget* album_tracks_list_ = nullptr;   // GtkListBox of TrackRow
     GtkWidget* album_tracks_back_btn_ = nullptr;  // Back button in the header
     GtkWidget* album_tracks_title_ = nullptr;     // album title label in header
+    GtkWidget* album_tracks_no_tracks_msg_ = nullptr;  // "No tracks" message (avoid duplicates #27)
     std::vector<std::unique_ptr<TrackRow>> album_track_rows_;
     std::vector<std::string> saved_result_track_ids_;  // result_track_ids_ before entering album view
 

@@ -489,6 +489,19 @@ void SearchResultsPage::setup_browse() {
     gtk_widget_set_visible(browse_message_, TRUE);
     gtk_box_append(GTK_BOX(browse_page_.get()), browse_message_);
 
+    // Back button: shown when in a browse sub-page, returns to Landing (#26).
+    browse_back_btn_ = gtk_button_new_with_label("← Back");
+    gtk_widget_add_css_class(browse_back_btn_, "flat");
+    gtk_widget_set_halign(browse_back_btn_, GTK_ALIGN_START);
+    gtk_widget_set_valign(browse_back_btn_, GTK_ALIGN_CENTER);
+    gtk_widget_set_visible(browse_back_btn_, FALSE);
+    g_signal_connect(browse_back_btn_, "clicked",
+        reinterpret_cast<GCallback>(+[](GtkButton*, gpointer data) {
+            auto* self = static_cast<SearchResultsPage*>(data);
+            self->show_browse_mode(BrowseMode::Landing);
+        }), this);
+    gtk_box_append(GTK_BOX(browse_page_.get()), browse_back_btn_);
+
     // Inline album-tracks view (hidden until an album is clicked)
     setup_album_tracks_page();
 }
@@ -572,6 +585,7 @@ void SearchResultsPage::show_browse_mode(BrowseMode mode) {
         gtk_widget_set_visible(button, mode == BrowseMode::Landing);
     }
     gtk_label_set_text(GTK_LABEL(browse_message_), "Loading…");
+    if (browse_back_btn_) gtk_widget_set_visible(browse_back_btn_, mode != BrowseMode::Landing);
     set_content(browse_page_.get());
     update_header_expansion();
     load_browse_page();
@@ -668,9 +682,23 @@ void SearchResultsPage::go_back_to_search_results() {
                 break;
         }
     } else {
-        // Return to browse landing page
+        // Return to browse landing page without refetching: just switch content
+        // back so scroll position is preserved (#27).
+        browse_mode_ = BrowseMode::Landing;
+        for (auto pair : {std::make_pair(browse_tracks_, BrowseMode::RecentTracks),
+                          std::make_pair(browse_all_music_tracks_, BrowseMode::AllMusic),
+                          std::make_pair(browse_recent_albums_, BrowseMode::RecentAlbums),
+                          std::make_pair(browse_albums_, BrowseMode::Albums),
+                          std::make_pair(browse_artists_, BrowseMode::Artists)}) {
+            GtkWidget* section = gtk_widget_get_parent(pair.first);
+            GtkWidget* header = gtk_widget_get_first_child(section);
+            GtkWidget* button = gtk_widget_get_last_child(header);
+            gtk_widget_set_visible(section, TRUE);
+            gtk_widget_set_visible(button, TRUE);
+        }
+        if (browse_back_btn_) gtk_widget_set_visible(browse_back_btn_, FALSE);
+        gtk_label_set_text(GTK_LABEL(browse_message_), "");
         set_content(browse_page_.get());
-        show_browse_mode(browse_mode_);
     }
     update_header_expansion();
 }
@@ -701,6 +729,12 @@ void SearchResultsPage::render_album_tracks(const Album& album) {
         }
     }
 
+    // Remove any previously shown "No tracks" message to avoid duplicates (#27).
+    if (album_tracks_no_tracks_msg_) {
+        gtk_widget_unparent(album_tracks_no_tracks_msg_);
+        album_tracks_no_tracks_msg_ = nullptr;
+    }
+
     for (size_t i = 0; i < tracks.size(); ++i) {
         const Track& track = tracks[i];
 
@@ -713,6 +747,8 @@ void SearchResultsPage::render_album_tracks(const Album& album) {
         auto row = std::make_unique<TrackRow>(main_window_, track,
                                                static_cast<int>(i + 1), options);
 
+        // Pass the track's own ID so the correct track plays even if
+        // get_tracks_by_ids returned a different order than album.track_ids (#28).
         row->set_play_callback([this, i](const Track& t) {
             on_track_played(t, i);
         });
@@ -733,6 +769,7 @@ void SearchResultsPage::render_album_tracks(const Album& album) {
         gtk_widget_set_halign(msg, GTK_ALIGN_CENTER);
         gtk_widget_set_visible(msg, TRUE);
         gtk_box_append(GTK_BOX(album_tracks_page_.get()), msg);
+        album_tracks_no_tracks_msg_ = msg;
     }
 }
 
@@ -1970,30 +2007,27 @@ void SearchResultsPage::populate_artist_tiles(SearchSectionType type, const std:
             IPlayerService* backend = main_window_->get_backend();
             if (!backend) return;
 
+            // Resolve track IDs for this artist from search results (cloud-safe, #29).
+            std::vector<std::string> track_ids;
+            for (const auto& t : songs_) {
+                if (t.artist == a.name) track_ids.push_back(t.id);
+            }
+
             if (strcmp(action, "play") == 0) {
                 on_artist_played(a);
             } else if (strcmp(action, "shuffle") == 0) {
-                if (library_service_) {
-                    auto tracks = library_service_->get_tracks_by_artist(a.name);
-                    std::vector<std::string> track_ids;
-                    for (const auto& track : tracks) track_ids.push_back(track.id);
+                if (!track_ids.empty()) {
                     std::random_device rd;
                     std::mt19937 g(rd());
                     std::shuffle(track_ids.begin(), track_ids.end(), g);
-                    if (!track_ids.empty()) backend->play_tracks(track_ids, 0);
+                    backend->play_tracks(track_ids, 0);
                 }
             } else if (strcmp(action, "add_to_queue") == 0) {
-                if (library_service_) {
-                    auto tracks = library_service_->get_tracks_by_artist(a.name);
-                    for (const auto& track : tracks) {
-                        backend->enqueue_track(track.id, false);
-                    }
+                for (const auto& track_id : track_ids) {
+                    backend->enqueue_track(track_id, false);
                 }
             } else if (strcmp(action, "add_to_playlist") == 0) {
-                if (library_service_) {
-                    auto tracks = library_service_->get_tracks_by_artist(a.name);
-                    std::vector<std::string> track_ids;
-                    for (const auto& track : tracks) track_ids.push_back(track.id);
+                if (!track_ids.empty()) {
                     playlist_dialogs::show_add_to_playlist_dialog(
                         main_window_->get_window(), library_service_, track_ids);
                 }
@@ -2343,10 +2377,11 @@ void SearchResultsPage::populate_genre_tiles(SearchSectionType type, const std::
 // ============================================================================
 
 void SearchResultsPage::on_artist_played(const Artist& artist) {
-    if (!library_service_) return;
-    auto tracks = library_service_->get_tracks_by_artist(artist.name);
+    // Use tracks from search results (cloud-safe) instead of local DB (#29).
     std::vector<std::string> track_ids;
-    for (const auto& track : tracks) track_ids.push_back(track.id);
+    for (const auto& t : songs_) {
+        if (t.artist == artist.name) track_ids.push_back(t.id);
+    }
     if (track_ids.empty()) return;
 
     if (auto* backend = main_window_->get_backend()) {
@@ -2362,18 +2397,15 @@ void SearchResultsPage::on_artist_play_toggled(const Artist& artist) {
     if (!player) return;
 
     const Track current = player->get_current_track();
-    // Check if current track is from this artist
-    if (library_service_) {
-        auto artist_tracks = library_service_->get_tracks_by_artist(artist.name);
-        bool same_artist = false;
-        for (const auto& t : artist_tracks) {
-            if (t.id == current.id) { same_artist = true; break; }
-        }
-        if (same_artist) {
-            player->toggle_play_pause();
-        } else {
-            on_artist_played(artist);
-        }
+    // Check if current track is from this artist using search results (#29).
+    bool same_artist = false;
+    for (const auto& t : songs_) {
+        if (t.artist == artist.name && t.id == current.id) { same_artist = true; break; }
+    }
+    if (same_artist) {
+        player->toggle_play_pause();
+    } else {
+        on_artist_played(artist);
     }
 }
 
@@ -3578,11 +3610,17 @@ void SearchResultsPage::update_scope_buttons() {
 // PLAYBACK CALLBACKS
 // ============================================================================
 
-void SearchResultsPage::on_track_played(const Track& track, size_t index) {
+void SearchResultsPage::on_track_played(const Track& track, size_t /*index*/) {
     if (result_track_ids_.empty()) return;
     if (auto* backend = main_window_->get_backend()) {
         if (auto* player = dynamic_cast<IPlayerService*>(backend)) {
-            player->play_tracks(result_track_ids_, index);
+            // Locate the track's position in result_track_ids_ by ID so the
+            // correct track plays even if get_tracks_by_ids reordered them (#28).
+            size_t start = 0;
+            auto it = std::find(result_track_ids_.begin(), result_track_ids_.end(), track.id);
+            if (it != result_track_ids_.end())
+                start = static_cast<size_t>(it - result_track_ids_.begin());
+            player->play_tracks(result_track_ids_, start);
         }
     }
 }
