@@ -60,6 +60,9 @@ public:
     void refresh() override;
     std::string get_page_id() const override { return "search"; }
 
+    enum class SearchScope { All, Songs, Albums, Artists, Playlists, Genres };
+    enum class SearchSectionType { Songs, Albums, Artists, Playlists, Genres };
+
     void search(const std::string& query);
     // Re-render already-fetched results for the current scope without a remote fetch.
     void re_render_with_scope();
@@ -77,6 +80,10 @@ public:
     // Hero search entry getter (for focus on page entry).
     GtkWidget* get_search_entry() { return search_entry_.get(); }
 
+    // Called by the scroll lazy-loading trampoline (free function at file scope)
+    // to update visible artwork for a section when the user scrolls into it.
+    void update_visible_artwork_for_section(SearchSectionType type);
+
     // View All callbacks
     void set_view_all_albums_callback(std::function<void()> cb);
     void set_view_all_artists_callback(std::function<void()> cb);
@@ -92,10 +99,6 @@ public:
     void update_progress_wave(const Track& current_track);
 
 private:
-    enum class SearchScope { All, Songs, Albums, Artists, Playlists, Genres };
-
-    enum class SearchSectionType { Songs, Albums, Artists, Playlists, Genres };
-
     struct GenreEntry {
         std::string name;
         size_t album_count = 0;
@@ -171,6 +174,7 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> recent_queries_btn_;        // History/clock icon button
     std::unique_ptr<GtkWidget, WidgetDeleter> filter_chips_box_;          // Local/Cloud/Genres chips
     std::unique_ptr<GtkWidget, WidgetDeleter> scope_pills_box_;           // All/Songs/Albums/Artists
+    bool updating_pills_ = false;  // guard against re-entrant toggled signals while bulk-setting state
     std::unique_ptr<GtkWidget, WidgetDeleter> progress_wave_container_;
     std::unique_ptr<GtkWidget, WidgetDeleter> query_label_;
     std::unique_ptr<GtkWidget, WidgetDeleter> upload_button_;
@@ -194,6 +198,7 @@ private:
     std::vector<std::unique_ptr<AppleArtistTile>> browse_artist_tiles_;
     enum class BrowseMode { Landing, RecentTracks, RecentAlbums, Albums, Artists, AllMusic, AlbumTracks };
     BrowseMode browse_mode_ = BrowseMode::Landing;
+    BrowseMode browse_return_mode_ = BrowseMode::Landing;  // sub-page to return to from album view
     bool browse_loading_ = false;
     bool browse_has_more_ = false;
     size_t browse_offset_ = 0;
@@ -346,7 +351,7 @@ private:
     // Scope Pills
     void setup_scope_pills();
     void update_scope_pill_counts();
-    void on_scope_pill_selected(SearchSectionType type);
+    void on_scope_pill_selected(SearchScope scope);
 
     // Section Rendering
     void render_albums_section(const std::vector<Track>& tracks);
@@ -365,7 +370,6 @@ private:
     void populate_album_tiles(SearchSectionType type, const std::vector<Album>& albums);
     void populate_artist_tiles(SearchSectionType type, const std::vector<Artist>& artists);
     void connect_tile_scroll_lazy_loading(SearchSectionType type);
-    void update_visible_artwork_for_section(SearchSectionType type);
 
     // TrackRow with Full Columns
     void populate_track_rows(SearchSectionType type, const std::vector<Track>& tracks);
@@ -426,6 +430,7 @@ private:
 
     // Scope handling
     void set_scope(SearchScope scope);
+    SearchSectionType SearchScopeToSection(SearchScope scope);
     void update_scope_buttons();
 
     // Playback callbacks

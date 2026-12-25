@@ -294,7 +294,7 @@ void SearchResultsPage::setup_ui() {
     // Scope pills are persistent controls (not hover-only) for discoverability.
     gtk_box_append(GTK_BOX(sticky_header_.get()), scope_pills_box_.get());
 
-    // --- Query Label (shows "Results for 'query'") - revealed on hover/active ---
+    // --- Query Label (shows "Results for 'query'") ---
     query_label_.reset(gtk_label_new(""));
     g_object_ref_sink(query_label_.get());
     gtk_widget_add_css_class(query_label_.get(), "search-query-label");
@@ -302,16 +302,7 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_margin_start(query_label_.get(), 24);
     gtk_widget_set_margin_end(query_label_.get(), 24);
     gtk_widget_set_visible(query_label_.get(), TRUE);
-    {
-        GtkWidget* rev = gtk_revealer_new();
-        gtk_revealer_set_transition_type(GTK_REVEALER(rev), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
-        gtk_revealer_set_transition_duration(GTK_REVEALER(rev), 180);
-        gtk_revealer_set_reveal_child(GTK_REVEALER(rev), FALSE);
-        gtk_revealer_set_child(GTK_REVEALER(rev), query_label_.get());
-        gtk_widget_set_visible(rev, TRUE);
-        g_object_set_data(G_OBJECT(sticky_header_.get()), "query-revealer", rev);
-        gtk_box_append(GTK_BOX(sticky_header_.get()), rev);
-    }
+    gtk_box_append(GTK_BOX(sticky_header_.get()), query_label_.get());
 
     // --- Progress Wave Container (hidden until playing) ---
     progress_wave_container_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0));
@@ -323,24 +314,8 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_visible(progress_wave_container_.get(), FALSE);
     gtk_box_append(GTK_BOX(sticky_header_.get()), progress_wave_container_.get());
 
-    // Hover reveal (when not already expanded by active search/state)
-    {
-        GtkEventController* motion = gtk_event_controller_motion_new();
-        g_signal_connect(motion, "enter", G_CALLBACK(+[](GtkEventControllerMotion*, double, double, gpointer ud) {
-            auto* self = static_cast<SearchResultsPage*>(ud);
-            if (self->sticky_header_) {
-                auto* fr = GTK_REVEALER(g_object_get_data(G_OBJECT(self->sticky_header_.get()), "filter-revealer"));
-                auto* sr = GTK_REVEALER(g_object_get_data(G_OBJECT(self->sticky_header_.get()), "scope-revealer"));
-                if (fr) gtk_revealer_set_reveal_child(fr, TRUE);
-                if (sr) gtk_revealer_set_reveal_child(sr, TRUE);
-            }
-        }), this);
-        g_signal_connect(motion, "leave", G_CALLBACK(+[](GtkEventControllerMotion*, gpointer ud) {
-            auto* self = static_cast<SearchResultsPage*>(ud);
-            self->update_header_expansion(); // collapse unless state requires expansion
-        }), this);
-        gtk_widget_add_controller(sticky_header_.get(), motion);
-    }
+    // Hover no-op: filter/scope are persistent (no revealers). Expansion is
+    // driven by update_header_expansion() based on search state.
 
     // ============================================================
     // CONTENT AREA (GtkStack for scope pages)
@@ -648,6 +623,12 @@ void SearchResultsPage::show_album_tracks(const Album& album) {
     viewing_album_ = album;
     result_track_ids_ = album.track_ids;
 
+    // Remember which browse sub-page we came from so "Back" returns there
+    // instead of always dumping the user at the Landing (#27).
+    if (current_query_.empty()) {
+        browse_return_mode_ = browse_mode_;
+    }
+
     if (album_tracks_title_) {
         gtk_label_set_text(GTK_LABEL(album_tracks_title_), album.title.c_str());
     }
@@ -677,27 +658,63 @@ void SearchResultsPage::go_back_to_search_results() {
             case SearchScope::Artists:
                 show_section(SearchSectionType::Artists);
                 break;
+            case SearchScope::Playlists:
+                show_section(SearchSectionType::Playlists);
+                break;
+            case SearchScope::Genres:
+                show_section(SearchSectionType::Genres);
+                break;
+            case SearchScope::All:
             default:
                 show_section(SearchSectionType::Songs);
                 break;
         }
     } else {
-        // Return to browse landing page without refetching: just switch content
-        // back so scroll position is preserved (#27).
-        browse_mode_ = BrowseMode::Landing;
-        for (auto pair : {std::make_pair(browse_tracks_, BrowseMode::RecentTracks),
-                          std::make_pair(browse_all_music_tracks_, BrowseMode::AllMusic),
-                          std::make_pair(browse_recent_albums_, BrowseMode::RecentAlbums),
-                          std::make_pair(browse_albums_, BrowseMode::Albums),
-                          std::make_pair(browse_artists_, BrowseMode::Artists)}) {
-            GtkWidget* section = gtk_widget_get_parent(pair.first);
+        // Return to the browse sub-page we came from (preserve scroll, no
+        // refetch). Null-safe: bail out if any widget is missing.
+        auto section_widgets = {
+            std::make_pair(browse_tracks_, BrowseMode::RecentTracks),
+            std::make_pair(browse_all_music_tracks_, BrowseMode::AllMusic),
+            std::make_pair(browse_recent_albums_, BrowseMode::RecentAlbums),
+            std::make_pair(browse_albums_, BrowseMode::Albums),
+            std::make_pair(browse_artists_, BrowseMode::Artists),
+        };
+
+        BrowseMode target = browse_return_mode_;
+        // If returning to Landing (or unknown), show all sections.
+        const bool landing = (target == BrowseMode::Landing);
+        bool target_found = landing;
+
+        for (const auto& [widget, mode] : section_widgets) {
+            if (!widget) continue;
+            GtkWidget* section = gtk_widget_get_parent(widget);
+            if (!section) continue;
+            bool show = landing || (mode == target);
+            gtk_widget_set_visible(section, show);
+            if (!landing && show) target_found = true;
+
             GtkWidget* header = gtk_widget_get_first_child(section);
-            GtkWidget* button = gtk_widget_get_last_child(header);
-            gtk_widget_set_visible(section, TRUE);
-            gtk_widget_set_visible(button, TRUE);
+            GtkWidget* button = header ? gtk_widget_get_last_child(header) : nullptr;
+            // "View all"/"More" buttons visible only on Landing.
+            if (button) gtk_widget_set_visible(button, landing ? TRUE : FALSE);
         }
-        if (browse_back_btn_) gtk_widget_set_visible(browse_back_btn_, FALSE);
-        gtk_label_set_text(GTK_LABEL(browse_message_), "");
+        // Fall back to Landing if the remembered sub-page widget is missing.
+        if (!target_found) {
+            target = BrowseMode::Landing;
+            for (const auto& [widget, mode] : section_widgets) {
+                if (!widget) continue;
+                GtkWidget* section = gtk_widget_get_parent(widget);
+                if (!section) continue;
+                gtk_widget_set_visible(section, TRUE);
+                GtkWidget* header = gtk_widget_get_first_child(section);
+                GtkWidget* button = header ? gtk_widget_get_last_child(header) : nullptr;
+                if (button) gtk_widget_set_visible(button, TRUE);
+            }
+        }
+        browse_mode_ = target;
+
+        if (browse_back_btn_) gtk_widget_set_visible(browse_back_btn_, target != BrowseMode::Landing);
+        if (browse_message_) gtk_label_set_text(GTK_LABEL(browse_message_), "");
         set_content(browse_page_.get());
     }
     update_header_expansion();
@@ -1416,12 +1433,8 @@ void SearchResultsPage::update_header_expansion() {
     if (sticky_header_) {
         if (expanded) gtk_widget_add_css_class(sticky_header_.get(), "search-header-expanded");
         else gtk_widget_remove_css_class(sticky_header_.get(), "search-header-expanded");
-        auto* fr = GTK_REVEALER(g_object_get_data(G_OBJECT(sticky_header_.get()), "filter-revealer"));
-        auto* sr = GTK_REVEALER(g_object_get_data(G_OBJECT(sticky_header_.get()), "scope-revealer"));
-        auto* qr = GTK_REVEALER(g_object_get_data(G_OBJECT(sticky_header_.get()), "query-revealer"));
-        if (fr) gtk_revealer_set_reveal_child(fr, expanded);
-        if (sr) gtk_revealer_set_reveal_child(sr, expanded);
-        if (qr) gtk_revealer_set_reveal_child(qr, expanded);
+        // (Filter chips and scope pills are now persistent, not inside revealers,
+        // so there are no "filter-revealer"/"scope-revealer"/"query-revealer" children.)
     }
     // Collapse the "Search" title label while searching so it doesn't steal
     // space from the hero entry on narrow widths.
@@ -1657,7 +1670,7 @@ void SearchResultsPage::on_filter_chip_toggled(const std::string& filter, bool a
 // ============================================================================
 
 void SearchResultsPage::setup_scope_pills() {
-    auto make_pill = [this](const char* label, const char* icon_name, SearchSectionType type) -> GtkWidget* {
+    auto make_pill = [this](const char* label, const char* icon_name, SearchScope scope) -> GtkWidget* {
         // Use GtkCheckButton for proper toggle semantics (accessible checked/unchecked state).
         GtkWidget* pill = gtk_check_button_new();
         gtk_widget_add_css_class(pill, "pill");
@@ -1685,7 +1698,7 @@ void SearchResultsPage::setup_scope_pills() {
         gtk_box_append(GTK_BOX(box), badge);
 
         gtk_button_set_child(GTK_BUTTON(pill), box);
-        g_object_set_data(G_OBJECT(pill), "scope-type", GINT_TO_POINTER(static_cast<int>(type)));
+        g_object_set_data(G_OBJECT(pill), "scope-type", GINT_TO_POINTER(static_cast<int>(scope)));
 
         // Accessible label for icon-bearing pills
         std::string acc_label = label;
@@ -1693,25 +1706,25 @@ void SearchResultsPage::setup_scope_pills() {
 
         g_signal_connect(pill, "toggled", G_CALLBACK(+[](GtkCheckButton* btn, gpointer ud) {
             auto* self = static_cast<SearchResultsPage*>(ud);
-            auto type = static_cast<SearchSectionType>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "scope-type")));
+            auto scope = static_cast<SearchScope>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "scope-type")));
             bool active = gtk_check_button_get_active(btn);
+            if (self->updating_pills_) return;  // ignore toggles fired while bulk-updating state
             if (active) {
-                // Mutual exclusivity: deactivate all other pills (blocking their signals to avoid recursion).
+                // Mutual exclusivity: deactivate all other pills.
                 GtkWidget* child = gtk_widget_get_first_child(self->scope_pills_box_.get());
                 while (child) {
                     if (child != GTK_WIDGET(btn)) {
-                        g_signal_handlers_block_matched(child, G_SIGNAL_MATCH_ID, 0, 0, nullptr, nullptr, nullptr);
                         gtk_check_button_set_active(GTK_CHECK_BUTTON(child), FALSE);
-                        g_signal_handlers_unblock_matched(child, G_SIGNAL_MATCH_ID, 0, 0, nullptr, nullptr, nullptr);
                     }
                     child = gtk_widget_get_next_sibling(child);
                 }
-                self->on_scope_pill_selected(type);
+                self->on_scope_pill_selected(scope);
             } else {
                 // Deactivating the currently active pill: re-activate it so there's always one active.
-                g_signal_handlers_block_matched(GTK_WIDGET(btn), G_SIGNAL_MATCH_ID, 0, 0, nullptr, nullptr, nullptr);
+                // Guard to avoid a redundant on_scope_pill_selected() from the re-activation toggle.
+                self->updating_pills_ = true;
                 gtk_check_button_set_active(btn, TRUE);
-                g_signal_handlers_unblock_matched(GTK_WIDGET(btn), G_SIGNAL_MATCH_ID, 0, 0, nullptr, nullptr, nullptr);
+                self->updating_pills_ = false;
             }
         }), this);
 
@@ -1719,12 +1732,12 @@ void SearchResultsPage::setup_scope_pills() {
         return pill;
     };
 
-    GtkWidget* all_pill = make_pill("All", "view-list-symbolic", SearchSectionType::Songs);
-    GtkWidget* songs_pill = make_pill("Songs", "audio-x-generic-symbolic", SearchSectionType::Songs);
-    GtkWidget* albums_pill = make_pill("Albums", "folder-music-symbolic", SearchSectionType::Albums);
-    GtkWidget* artists_pill = make_pill("Artists", "avatar-default-symbolic", SearchSectionType::Artists);
-    GtkWidget* playlists_pill = make_pill("Playlists", "view-list-symbolic", SearchSectionType::Playlists);
-    GtkWidget* genres_pill = make_pill("Genres", "tag-symbolic", SearchSectionType::Genres);
+    GtkWidget* all_pill = make_pill("All", "view-list-symbolic", SearchScope::All);
+    GtkWidget* songs_pill = make_pill("Songs", "audio-x-generic-symbolic", SearchScope::Songs);
+    GtkWidget* albums_pill = make_pill("Albums", "folder-music-symbolic", SearchScope::Albums);
+    GtkWidget* artists_pill = make_pill("Artists", "avatar-default-symbolic", SearchScope::Artists);
+    GtkWidget* playlists_pill = make_pill("Playlists", "view-list-symbolic", SearchScope::Playlists);
+    GtkWidget* genres_pill = make_pill("Genres", "tag-symbolic", SearchScope::Genres);
 
     gtk_box_append(GTK_BOX(scope_pills_box_.get()), all_pill);
     gtk_box_append(GTK_BOX(scope_pills_box_.get()), songs_pill);
@@ -1734,17 +1747,7 @@ void SearchResultsPage::setup_scope_pills() {
     gtk_box_append(GTK_BOX(scope_pills_box_.get()), genres_pill);
 }
 
-void SearchResultsPage::on_scope_pill_selected(SearchSectionType type) {
-    // Map section type to SearchScope
-    SearchScope scope = SearchScope::All;
-    switch (type) {
-        case SearchSectionType::Songs:    scope = SearchScope::Songs;    break;
-        case SearchSectionType::Albums:   scope = SearchScope::Albums;   break;
-        case SearchSectionType::Artists:  scope = SearchScope::Artists;  break;
-        case SearchSectionType::Playlists: scope = SearchScope::Playlists; break;
-        case SearchSectionType::Genres:   scope = SearchScope::Genres;   break;
-    }
-
+void SearchResultsPage::on_scope_pill_selected(SearchScope scope) {
     config_.scope = scope;
     save_search_config();
 
@@ -1752,7 +1755,8 @@ void SearchResultsPage::on_scope_pill_selected(SearchSectionType type) {
     // No remote search is re-run (fixes #14: scope switch resets scroll + re-fetches).
     set_scope(scope);
 
-    show_section(type);
+    SearchSectionType section = SearchScopeToSection(scope);
+    show_section(section);
     update_scope_pill_counts();
 }
 
@@ -1760,10 +1764,14 @@ void SearchResultsPage::update_scope_pill_counts() {
     // Update badge counts on scope pills
     if (!scope_pills_box_) return;
 
+    updating_pills_ = true;
+    auto restore = [this] { updating_pills_ = false; };
+    // restore is called at end of scope via RAII-style lambda invocation below.
+
     GtkWidget* child = gtk_widget_get_first_child(scope_pills_box_.get());
     while (child) {
-        int type = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child), "scope-type"));
-        SearchSectionType st = static_cast<SearchSectionType>(type);
+        int scope_val = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child), "scope-type"));
+        SearchScope scope = static_cast<SearchScope>(scope_val);
 
         GtkWidget* badge = nullptr;
         GtkWidget* box = gtk_button_get_child(GTK_BUTTON(child));
@@ -1773,22 +1781,13 @@ void SearchResultsPage::update_scope_pill_counts() {
 
         if (badge) {
             size_t count = 0;
-            switch (st) {
-                case SearchSectionType::Songs:
-                    count = songs_.size();
-                    break;
-                case SearchSectionType::Albums:
-                    count = albums_.size();
-                    break;
-                case SearchSectionType::Artists:
-                    count = artists_.size();
-                    break;
-                case SearchSectionType::Playlists:
-                    count = playlists_.size();
-                    break;
-                case SearchSectionType::Genres:
-                    count = genres_.size();
-                    break;
+            switch (scope) {
+                case SearchScope::Songs:    count = songs_.size();    break;
+                case SearchScope::Albums:   count = albums_.size();   break;
+                case SearchScope::Artists:  count = artists_.size();  break;
+                case SearchScope::Playlists: count = playlists_.size(); break;
+                case SearchScope::Genres:   count = genres_.size();   break;
+                case SearchScope::All:      count = songs_.size();    break; // All shows combined; badge = song count
             }
 
             if (count > 0) {
@@ -1803,14 +1802,10 @@ void SearchResultsPage::update_scope_pill_counts() {
 
         // Update active state - show active for current scope or visible section
         bool is_active = false;
-        if (scope_ == SearchScope::All) {
-            is_active = (st == SearchSectionType::Songs); // All scope defaults to songs view
+        if (scope == SearchScope::All) {
+            is_active = (scope_ == SearchScope::All); // All scope only active when scope is All
         } else {
-            is_active = (scope_ == SearchScope::Songs && st == SearchSectionType::Songs) ||
-                         (scope_ == SearchScope::Albums && st == SearchSectionType::Albums) ||
-                         (scope_ == SearchScope::Artists && st == SearchSectionType::Artists) ||
-                         (scope_ == SearchScope::Playlists && st == SearchSectionType::Playlists) ||
-                         (scope_ == SearchScope::Genres && st == SearchSectionType::Genres);
+            is_active = (scope_ == scope);
         }
         // Also mark active if this section is currently visible (for Playlists/Genres clicks)
         if (stack_) {
@@ -1818,22 +1813,26 @@ void SearchResultsPage::update_scope_pill_counts() {
             if (visible) {
                 std::string vis = visible;
                 std::string st_name;
-                switch (st) {
-                    case SearchSectionType::Songs: st_name = "songs"; break;
-                    case SearchSectionType::Albums: st_name = "albums"; break;
-                    case SearchSectionType::Artists: st_name = "artists"; break;
-                    case SearchSectionType::Playlists: st_name = "playlists"; break;
-                    case SearchSectionType::Genres: st_name = "genres"; break;
+                switch (scope) {
+                    case SearchScope::Songs: st_name = "songs"; break;
+                    case SearchScope::Albums: st_name = "albums"; break;
+                    case SearchScope::Artists: st_name = "artists"; break;
+                    case SearchScope::Playlists: st_name = "playlists"; break;
+                    case SearchScope::Genres: st_name = "genres"; break;
+                    default: st_name = "songs"; break;
                 }
                 if (vis == st_name) is_active = true;
             }
         }
 
         // Use toggle-button state (proper toggle semantics for a11y), not just a CSS class.
+        // updating_pills_ guard prevents these set_active calls from re-entering the handler.
         gtk_check_button_set_active(GTK_CHECK_BUTTON(child), is_active ? TRUE : FALSE);
 
         child = gtk_widget_get_next_sibling(child);
     }
+
+    updating_pills_ = false;
 }
 
 // ============================================================================
@@ -2059,6 +2058,41 @@ void SearchResultsPage::populate_artist_tiles(SearchSectionType type, const std:
 // LAZY LOADING FOR ALBUM/ARTIST TILES
 // ============================================================================
 
+struct ScrollConn {
+    SearchResultsPage* page = nullptr;
+    SearchResultsPage::SearchSectionType type = SearchResultsPage::SearchSectionType::Songs;
+    GtkAdjustment* adjustment = nullptr;
+    guint handler_id = 0;
+};
+
+// Trampoline for the scrolled-window "value-changed" signal: updates visible
+// artwork for the section this connection belongs to.
+static void on_scroll_value_changed(GtkAdjustment* adj, gpointer data) {
+    auto* conn = static_cast<ScrollConn*>(data);
+    if (conn && conn->page) {
+        conn->page->update_visible_artwork_for_section(conn->type);
+    }
+    (void)adj;
+}
+
+// Called when a section's flow-box container is destroyed: release the
+// adjustment reference and free the connection record (no leak, no double-free).
+static void scroll_container_destroyed(gpointer data, GObject* object) {
+    auto* conn = static_cast<ScrollConn*>(data);
+    if (conn) {
+        if (conn->adjustment && conn->handler_id != 0) {
+            g_signal_handler_disconnect(conn->adjustment, conn->handler_id);
+            conn->handler_id = 0;
+        }
+        if (conn->adjustment) {
+            g_object_unref(conn->adjustment);
+            conn->adjustment = nullptr;
+        }
+        delete conn;
+    }
+    (void)object;
+}
+
 void SearchResultsPage::connect_tile_scroll_lazy_loading(SearchSectionType type) {
     SectionData& section = sections_[static_cast<int>(type)];
     if (!section.container) return;
@@ -2074,35 +2108,29 @@ void SearchResultsPage::connect_tile_scroll_lazy_loading(SearchSectionType type)
     GtkAdjustment* adjustment = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(parent));
     if (!adjustment) return;
 
-    // Disconnect any previous handler for this section to avoid duplicates.
-    guint* old_id = reinterpret_cast<guint*>(
-        g_object_get_data(G_OBJECT(section.container), "scroll-handler-id"));
-    if (old_id && *old_id != 0) {
-        g_signal_handler_disconnect(adjustment, *old_id);
-        delete old_id;
+    // Clean up any previous connection for this section to avoid duplicate
+    // handlers, leaked adjustment refs, and stacked weak refs.
+    auto* old_conn = static_cast<ScrollConn*>(
+        g_object_get_data(G_OBJECT(section.container), "scroll-conn"));
+    if (old_conn) {
+        g_signal_handler_disconnect(old_conn->adjustment, old_conn->handler_id);
+        g_object_weak_unref(G_OBJECT(section.container),
+                            scroll_container_destroyed, old_conn);
+        // weak_unref does not invoke the notify, so free manually here:
+        if (old_conn->adjustment) g_object_unref(old_conn->adjustment);
+        delete old_conn;
     }
 
-    // Store adjustment reference for this section (balanced with unref below).
+    auto* conn = new ScrollConn{this, type, adjustment, 0};
+    g_object_ref(adjustment);  // balanced by unref in scroll_container_destroyed / cleanup above
+    conn->handler_id = g_signal_connect(adjustment, "value-changed",
+        G_CALLBACK(on_scroll_value_changed), conn);
+    g_object_set_data(G_OBJECT(section.container), "scroll-conn", conn);
     g_object_set_data(G_OBJECT(section.container), "scroll-adjustment", adjustment);
-    g_object_ref(adjustment);
 
-    // Store handler id with destroy-notify to free the guint on disconnect.
-    guint* handler_id = new guint(g_signal_connect_data(adjustment, "value-changed",
-        reinterpret_cast<GCallback>(+[](GtkAdjustment* adj, gpointer ud) {
-            auto* ctx = static_cast<std::pair<SearchResultsPage*, SearchSectionType>*>(ud);
-            ctx->first->update_visible_artwork_for_section(ctx->second);
-        }), new std::pair<SearchResultsPage*, SearchSectionType>(this, type),
-        [](gpointer ud, GClosure*) {
-            auto* p = static_cast<std::pair<SearchResultsPage*, SearchSectionType>*>(ud);
-            delete p;
-        }, (GConnectFlags)0));
-    g_object_set_data(G_OBJECT(section.container), "scroll-handler-id", handler_id);
-
-    // Balance the ref when the container is destroyed.
-    g_object_weak_ref(G_OBJECT(section.container), reinterpret_cast<GWeakNotify>(+[](GObject*, gpointer ud) {
-        auto* adj = static_cast<GtkAdjustment*>(ud);
-        if (adj) g_object_unref(adj);
-    }), adjustment);
+    // Weak ref on the container so the adjustment ref is released exactly once
+    // when the container is destroyed (no stacked weak refs, no double-free).
+    g_object_weak_ref(G_OBJECT(section.container), scroll_container_destroyed, conn);
 
     // Initial visible-range update.
     update_visible_artwork_for_section(type);
@@ -2110,7 +2138,7 @@ void SearchResultsPage::connect_tile_scroll_lazy_loading(SearchSectionType type)
 
 void SearchResultsPage::update_visible_artwork_for_section(SearchSectionType type) {
     SectionData& section = sections_[static_cast<int>(type)];
-    if (section.album_tiles.empty()) return;
+    if (section.album_tiles.empty() && section.artist_tiles.empty()) return;
 
     GtkAdjustment* adjustment = static_cast<GtkAdjustment*>(
         g_object_get_data(G_OBJECT(section.container), "scroll-adjustment"));
@@ -2137,12 +2165,16 @@ void SearchResultsPage::update_visible_artwork_for_section(SearchSectionType typ
     int first_row = std::max(0, static_cast<int>(std::floor(value / row_height)) - 1);
     int rows = std::max(2, static_cast<int>(std::ceil(page_size / row_height)) + 2);
     size_t first = static_cast<size_t>(first_row) * columns;
-    size_t last = std::min(section.album_tiles.size(),
-                           static_cast<size_t>(first_row + rows) * columns);
+    size_t last_row = static_cast<size_t>(first_row + rows);
 
-    for (size_t i = 0; i < section.album_tiles.size(); ++i) {
-        section.album_tiles[i]->set_artwork_visible(i >= first && i < last);
-    }
+    // Update visible artwork for both album and artist tiles.
+    auto update_range = [columns, first, last_row](auto& tiles) {
+        for (size_t i = 0; i < tiles.size(); ++i) {
+            tiles[i]->set_artwork_visible(i >= first && i < last_row * columns);
+        }
+    };
+    update_range(section.album_tiles);
+    update_range(section.artist_tiles);
 }
 
 // ============================================================================
@@ -3508,6 +3540,18 @@ void SearchResultsPage::show_cloud_empty_state(const std::string& message) {
 // ============================================================================
 // SCOPE HANDLING
 // ============================================================================
+
+SearchResultsPage::SearchSectionType SearchResultsPage::SearchScopeToSection(SearchResultsPage::SearchScope scope) {
+    switch (scope) {
+        case SearchResultsPage::SearchScope::Songs:    return SearchResultsPage::SearchSectionType::Songs;
+        case SearchResultsPage::SearchScope::Albums:   return SearchResultsPage::SearchSectionType::Albums;
+        case SearchResultsPage::SearchScope::Artists:  return SearchResultsPage::SearchSectionType::Artists;
+        case SearchResultsPage::SearchScope::Playlists: return SearchResultsPage::SearchSectionType::Playlists;
+        case SearchResultsPage::SearchScope::Genres:   return SearchResultsPage::SearchSectionType::Genres;
+        case SearchResultsPage::SearchScope::All:
+        default:                                       return SearchResultsPage::SearchSectionType::Songs;
+    }
+}
 
 void SearchResultsPage::set_scope(SearchScope scope) {
     scope_ = scope;
