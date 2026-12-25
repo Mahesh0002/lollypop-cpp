@@ -255,7 +255,7 @@ void SearchResultsPage::setup_ui() {
     gtk_button_set_has_frame(GTK_BUTTON(upload_button_.get()), FALSE);
     gtk_widget_add_css_class(upload_button_.get(), "search-header-upload");
     gtk_widget_set_tooltip_text(upload_button_.get(),
-                                "Download and publish tracks to the cloud library");
+                                "Upload tracks to the cloud library");
     accessibility::set_label(upload_button_.get(), "Upload to Cloud Library");
     GtkWidget* upload_icon = gtk_image_new_from_icon_name("cloud-upload-symbolic");
     gtk_image_set_pixel_size(GTK_IMAGE(upload_icon), 18);
@@ -3773,23 +3773,69 @@ void SearchResultsPage::on_upload_clicked() {
                      this);
     gtk_box_append(GTK_BOX(content), upload_download_btn_);
 
-    // --- Publish button (no-op now: upload publishes directly) ---
-    upload_publish_btn_ = gtk_button_new_with_label("Published to Cloud");
-    gtk_widget_add_css_class(upload_publish_btn_, "upload-publish-btn");
-    gtk_widget_set_hexpand(upload_publish_btn_, TRUE);
-    gtk_widget_set_sensitive(upload_publish_btn_, FALSE);
-    gtk_widget_set_visible(upload_publish_btn_, TRUE);
-    gtk_box_append(GTK_BOX(content), upload_publish_btn_);
+    // --- Status / log area (scrollable) ---
+    upload_log_scrolled_ = gtk_scrolled_window_new();
+    gtk_widget_add_css_class(upload_log_scrolled_, "upload-log-scrolled");
+    gtk_widget_set_hexpand(upload_log_scrolled_, TRUE);
+    gtk_widget_set_vexpand(upload_log_scrolled_, TRUE);
+    gtk_widget_set_visible(upload_log_scrolled_, TRUE);
+    gtk_box_append(GTK_BOX(content), upload_log_scrolled_);
 
-    // --- Status label ---
-    upload_status_label_ = gtk_label_new("Ready \u2014 nothing saved locally");
-    gtk_widget_add_css_class(upload_status_label_, "upload-status");
-    gtk_label_set_xalign(GTK_LABEL(upload_status_label_), 0.0);
-    gtk_label_set_wrap(GTK_LABEL(upload_status_label_), TRUE);
-    gtk_label_set_wrap_mode(GTK_LABEL(upload_status_label_), PANGO_WRAP_WORD_CHAR);
-    gtk_widget_set_hexpand(upload_status_label_, TRUE);
-    gtk_widget_set_visible(upload_status_label_, TRUE);
-    gtk_box_append(GTK_BOX(content), upload_status_label_);
+    upload_log_label_ = gtk_label_new("Ready — nothing saved locally");
+    gtk_widget_add_css_class(upload_log_label_, "upload-log-label");
+    gtk_label_set_xalign(GTK_LABEL(upload_log_label_), 0.0);
+    gtk_label_set_yalign(GTK_LABEL(upload_log_label_), 0.0);
+    gtk_label_set_wrap(GTK_LABEL(upload_log_label_), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(upload_log_label_), PANGO_WRAP_WORD_CHAR);
+    gtk_widget_set_hexpand(upload_log_label_, TRUE);
+    gtk_widget_set_vexpand(upload_log_label_, FALSE);
+    gtk_widget_set_visible(upload_log_label_, TRUE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(upload_log_scrolled_),
+                                  upload_log_label_);
+
+    // --- Progress bar ---
+    upload_progress_bar_ = gtk_progress_bar_new();
+    gtk_widget_add_css_class(upload_progress_bar_, "upload-progress-bar");
+    gtk_progress_bar_set_show_text(GTK_PROGRESS_BAR(upload_progress_bar_), TRUE);
+    gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(upload_progress_bar_), 0.0);
+    gtk_widget_set_hexpand(upload_progress_bar_, TRUE);
+    gtk_widget_set_visible(upload_progress_bar_, FALSE);
+    gtk_box_append(GTK_BOX(content), upload_progress_bar_);
+
+    // --- Cancel / close button row ---
+    GtkWidget* btn_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_widget_set_hexpand(btn_box, TRUE);
+    gtk_widget_set_halign(btn_box, GTK_ALIGN_END);
+    gtk_widget_set_visible(btn_box, TRUE);
+
+    upload_cancel_btn_ = gtk_button_new_with_label("Cancel");
+    gtk_widget_add_css_class(upload_cancel_btn_, "upload-cancel-btn");
+    gtk_widget_set_sensitive(upload_cancel_btn_, FALSE);
+    gtk_widget_set_visible(upload_cancel_btn_, TRUE);
+    g_signal_connect(upload_cancel_btn_, "clicked",
+        reinterpret_cast<GCallback>(+[](GtkButton*, gpointer user_data) {
+            auto* self = static_cast<SearchResultsPage*>(user_data);
+            ++self->upload_job_generation_;  // invalidate in-flight job
+        }), this);
+    gtk_box_append(GTK_BOX(btn_box), upload_cancel_btn_);
+
+    GtkWidget* close_btn = gtk_button_new_with_label("Close");
+    gtk_widget_add_css_class(close_btn, "flat");
+    gtk_widget_set_visible(close_btn, TRUE);
+    g_signal_connect(close_btn, "clicked",
+        reinterpret_cast<GCallback>(+[](GtkButton*, gpointer user_data) {
+            auto* self = static_cast<SearchResultsPage*>(user_data);
+            gtk_window_close(GTK_WINDOW(self->upload_dialog_));
+        }), this);
+    gtk_box_append(GTK_BOX(btn_box), close_btn);
+
+    gtk_box_append(GTK_BOX(content), btn_box);
+
+    // Set transient parent so the dialog is modal to the main window.
+    if (main_window_) {
+        gtk_window_set_transient_for(GTK_WINDOW(upload_dialog_),
+                                     GTK_WINDOW(main_window_->get_window()));
+    }
 
     gtk_widget_show(upload_dialog_);
 }
@@ -3800,9 +3846,11 @@ void SearchResultsPage::on_upload_response(int response_id) {
         upload_dialog_ = nullptr;
         upload_url_entry_ = nullptr;
         upload_album_check_ = nullptr;
-        upload_status_label_ = nullptr;
+        upload_log_scrolled_ = nullptr;
+        upload_log_label_ = nullptr;
+        upload_progress_bar_ = nullptr;
+        upload_cancel_btn_ = nullptr;
         upload_download_btn_ = nullptr;
-        upload_publish_btn_ = nullptr;
         pending_upload_query_.clear();
         pending_upload_album_ = false;
         // Invalidate any in-flight upload job so its queued log/finish
@@ -3818,14 +3866,17 @@ void SearchResultsPage::on_upload_response(int response_id) {
 }
 
 void SearchResultsPage::append_upload_log(const std::string& text) {
-    if (!upload_status_label_) return;
-    std::string current = gtk_label_get_text(GTK_LABEL(upload_status_label_));
+    if (!upload_log_label_) return;
+    std::string current = gtk_label_get_text(GTK_LABEL(upload_log_label_));
     std::string updated = current.empty() ? text : current + "\n" + text;
     // Keep the log from growing without bound
     if (updated.size() > 2000) updated = updated.substr(updated.size() - 2000);
-    gtk_label_set_text(GTK_LABEL(upload_status_label_), updated.c_str());
-    // Scroll to bottom of the dialog
-    if (upload_dialog_) gtk_window_present(GTK_WINDOW(upload_dialog_));
+    gtk_label_set_text(GTK_LABEL(upload_log_label_), updated.c_str());
+    // Auto-scroll log to bottom
+    if (upload_log_scrolled_) {
+        GtkAdjustment* adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(upload_log_scrolled_));
+        if (adj) gtk_adjustment_set_value(adj, gtk_adjustment_get_upper(adj));
+    }
 }
 
 void SearchResultsPage::run_upload_command(const std::vector<std::string>& args,
@@ -3920,9 +3971,17 @@ void SearchResultsPage::on_upload_download() {
     std::string query = text ? text : "";
     size_t start = query.find_first_not_of(" \t\r\n");
     if (start == std::string::npos) {
+        // Inline validation: show error state on the entry (#32).
+        gtk_widget_add_css_class(upload_url_entry_, "error");
+        gtk_widget_set_tooltip_text(upload_url_entry_,
+            "Please enter a URL or search text");
         append_upload_log("Error: please enter a URL or search text");
         return;
     }
+    // Clear any previous error state (#32).
+    gtk_widget_remove_css_class(upload_url_entry_, "error");
+    gtk_widget_set_tooltip_text(upload_url_entry_, nullptr);
+
     size_t end = query.find_last_not_of(" \t\r\n");
     query = query.substr(start, end - start + 1);
 
@@ -3932,8 +3991,15 @@ void SearchResultsPage::on_upload_download() {
         GTK_CHECK_BUTTON(upload_album_check_));
 
     gtk_widget_set_sensitive(upload_download_btn_, FALSE);
-    gtk_widget_set_sensitive(upload_publish_btn_, FALSE);
     append_upload_log("Uploading to cloud (RAM-only): " + query);
+
+    // Show progress and cancel affordance (#31).
+    if (upload_progress_bar_) {
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(upload_progress_bar_), 0.0);
+        gtk_progress_bar_set_text(GTK_PROGRESS_BAR(upload_progress_bar_), "Uploading…");
+        gtk_widget_set_visible(upload_progress_bar_, TRUE);
+    }
+    if (upload_cancel_btn_) gtk_widget_set_sensitive(upload_cancel_btn_, TRUE);
 
     // Run upload in a background thread so the UI stays responsive.
     // push_media_check --rm stages one FLAC at a time in RAM (/tmp on Arch),
@@ -4028,6 +4094,12 @@ void SearchResultsPage::on_upload_download_finished(const std::string& out,
     } else {
         append_upload_log("Upload failed. See log above.");
     }
+    // Hide progress and reset cancel affordance (#31).
+    if (upload_progress_bar_) {
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(upload_progress_bar_), 0.0);
+        gtk_widget_set_visible(upload_progress_bar_, FALSE);
+    }
+    if (upload_cancel_btn_) gtk_widget_set_sensitive(upload_cancel_btn_, FALSE);
     if (upload_download_btn_) {
         gtk_widget_set_sensitive(upload_download_btn_, TRUE);
     }

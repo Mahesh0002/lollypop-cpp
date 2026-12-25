@@ -272,9 +272,11 @@ private:
     GtkWidget* upload_dialog_ = nullptr;
     GtkWidget* upload_url_entry_ = nullptr;
     GtkWidget* upload_album_check_ = nullptr;
-    GtkWidget* upload_status_label_ = nullptr;
+    GtkWidget* upload_log_scrolled_ = nullptr;   // scrollable log (#31)
+    GtkWidget* upload_log_label_ = nullptr;      // scrollable log label (#31)
+    GtkWidget* upload_progress_bar_ = nullptr;   // progress bar (#31)
+    GtkWidget* upload_cancel_btn_ = nullptr;     // cancel button (#31)
     GtkWidget* upload_download_btn_ = nullptr;
-    GtkWidget* upload_publish_btn_ = nullptr;
 
     std::string pending_upload_query_;
     bool pending_upload_album_ = false;
