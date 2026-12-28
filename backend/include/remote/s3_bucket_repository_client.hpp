@@ -33,6 +33,14 @@ public:
                                    const std::string& destination,
                                    const CancellationToken& cancel,
                                    std::function<void(uint64_t, uint64_t)> progress) override;
+    Result<uint64_t> download_file_with_transport(
+        const RepositoryFileRef& ref, const std::string& destination,
+        const CancellationToken& cancel,
+        std::function<void(uint64_t, uint64_t)> progress,
+        RemoteMediaTransport* transport) override;
+    std::vector<std::string> host_allowlist() const override {
+        return transport_.host_allowlist();
+    }
     static std::vector<std::string> default_host_allowlist();
     const BucketSettings& settings() const { return settings_; }
     RemoteMediaTransport& transport() { return transport_; }

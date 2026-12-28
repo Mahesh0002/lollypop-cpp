@@ -9,12 +9,16 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -23,6 +27,7 @@
 #include <glib.h>
 #include <cmath>
 #include "manager.hpp"
+#include "remote/remote_artwork_prefetcher.hpp"
 #include "remote/remote_authentication.hpp"
 #include "remote/remote_catalogue.hpp"
 #include "remote/remote_media_cache.hpp"
@@ -129,6 +134,16 @@ public:
                                    std::function<void(uint64_t, uint64_t)>) override {
         return Result<uint64_t>::fail(RemoteErrorCode::Internal, "unused");
     }
+    Result<uint64_t> download_file_with_transport(
+        const RepositoryFileRef&, const std::string&, const CancellationToken&,
+        std::function<void(uint64_t, uint64_t)>,
+        RemoteMediaTransport* transport) override {
+        ++download_calls;
+        last_transport.store(transport);
+        return Result<uint64_t>::fail(RemoteErrorCode::NotFound, "no object");
+    }
+    std::atomic<int> download_calls{0};
+    std::atomic<RemoteMediaTransport*> last_transport{nullptr};
 };
 }  // namespace
 
@@ -233,7 +248,7 @@ TEST(StorageAssociation, V9RoundTrip) {
     auto dbpath = (dir / "library.db").string();
     StorageManager storage;
     ASSERT_TRUE(storage.initialize(dbpath));
-    EXPECT_EQ(storage.get_schema_version(), 9);
+    EXPECT_EQ(storage.get_schema_version(), 10);
     Track track;
     track.id = "local-1";
     track.title = "Local Song";
@@ -633,12 +648,12 @@ TEST(ServiceSearch, RemoteHitsCarryEncodedPlayableIds) {
     RemoteLibrarySettings settings;
     ASSERT_TRUE(service.initialize(settings));
     ASSERT_TRUE(service.catalogue()->activate_snapshot(src, "rev-1"));
-    auto hits = service.search_tracks("Test Title");
+    auto hits = service.search_tracks("Test Title", 50, 0);
     ASSERT_EQ(hits.size(), 1u);
     EXPECT_EQ(hits[0].id, "remote:track-1");
     EXPECT_EQ(hits[0].artist, "Test Artist");
     EXPECT_EQ(hits[0].duration, 180);
-    EXPECT_TRUE(service.search_tracks("no-such-thing").empty());
+    EXPECT_TRUE(service.search_tracks("no-such-thing", 50, 0).empty());
     service.shutdown();
     storage.shutdown();
     std::error_code ec;
@@ -709,6 +724,138 @@ TEST(ControllerPlayback, LiveBucketTrackPlays) {
     EXPECT_GT(controller.get_duration(), 400.0);
     controller.stop();
     controller.shutdown();
+}
+
+TEST(RemoteArtworkPrefetcher, UsesShortTimeoutTransportAndSurvivesCancelAll) {
+    RemoteMediaTransport transport({"*.hf.co"});
+    transport.set_timeouts(5, 1024, 10);
+    EXPECT_EQ(transport.connect_timeout(), 5);
+    EXPECT_EQ(transport.low_speed_limit(), 1024);
+    EXPECT_EQ(transport.low_speed_time(), 10);
+
+    FakeRepository repo;
+    std::mutex mu;
+    std::condition_variable cv;
+    int results = 0;
+    RemoteArtworkPrefetcher prefetcher(
+        &repo, nullptr, nullptr, &transport,
+        [&](const ArtworkPrefetchResult& r) {
+            EXPECT_FALSE(r.ok);
+            std::lock_guard<std::mutex> lock(mu);
+            ++results;
+            cv.notify_all();
+        });
+    prefetcher.start();
+    EXPECT_TRUE(prefetcher.enqueue(std::string(64, 'a'), 1));
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        ASSERT_TRUE(cv.wait_for(lock, std::chrono::seconds(3),
+                                [&] { return results == 1; }));
+    }
+    EXPECT_EQ(repo.last_transport.load(), &transport);
+
+    // cancel_all() must not leave worker threads spinning or permanently
+    // disable subsequent generations.
+    prefetcher.cancel_all();
+    EXPECT_TRUE(prefetcher.enqueue(std::string(64, 'b'), 2));
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        ASSERT_TRUE(cv.wait_for(lock, std::chrono::seconds(3),
+                                [&] { return results == 2; }));
+    }
+    EXPECT_EQ(prefetcher.pending_jobs(), 0u);
+    prefetcher.shutdown();
+}
+
+TEST(CatalogueBatchAndPagination, GetTracksAndLimitOffset) {
+    auto dir = make_temp_dir("batch");
+    auto src = make_catalogue_db(dir, kSha, "track-1");
+    {
+        sqlite3* db = nullptr;
+        ASSERT_EQ(sqlite3_open(src.string().c_str(), &db), SQLITE_OK);
+        std::string insert =
+            "INSERT INTO tracks VALUES('track-2', '" + std::string(kSha) +
+            "', 'Test Title Two', 'Test Artist', 'Test Album', "
+            "'Test Artist', 'Rock', 4, 1, 2024, '');"
+            "INSERT INTO tracks VALUES('track-3', '" + std::string(kSha) +
+            "', 'J-Pop Song', 'Aimer', 'J-Pop Album', "
+            "'Aimer', ' J-Pop ', 1, 1, 2024, '" + std::string(64, 'c') + "');";
+        exec_sql(db, insert.c_str());
+        sqlite3_close(db);
+    }
+    RemoteCatalogueManager catalogue(dir / "catalogue");
+    auto snapshot = catalogue.activate_snapshot(src, "rev-1");
+    ASSERT_TRUE(snapshot);
+
+    auto by_id = catalogue.get_tracks({"track-1", "track-2", "missing"});
+    ASSERT_EQ(by_id.size(), 2u);
+    EXPECT_EQ(by_id.at("track-1").title, "Test Title");
+    EXPECT_EQ(by_id.at("track-2").title, "Test Title Two");
+
+    auto by_sha = catalogue.get_files({kSha, std::string(64, 'b')});
+    ASSERT_EQ(by_sha.size(), 1u);
+    EXPECT_EQ(by_sha.at(kSha).duration_ms, 180000);
+
+    auto page0 = catalogue.search_tracks("Test", 1, 0);
+    auto page1 = catalogue.search_tracks("Test", 1, 1);
+    ASSERT_EQ(page0.size(), 1u);
+    ASSERT_EQ(page1.size(), 1u);
+    EXPECT_NE(page0[0].id, page1[0].id);
+    EXPECT_TRUE(catalogue.search_tracks("Test", 1, 2).empty());
+
+    auto all1 = catalogue.get_all_tracks(1, 1);
+    ASSERT_EQ(all1.size(), 1u);
+    EXPECT_EQ(all1[0].id, "track-1");  // ordered by artist, album, track_no
+
+    auto genres = catalogue.get_all_genres(10, 0);
+    ASSERT_EQ(genres.size(), 2u);
+    EXPECT_EQ(genres[0].name, "Rock");
+    EXPECT_EQ(genres[0].track_count, 2u);
+    EXPECT_EQ(genres[0].album_count, 1u);
+    EXPECT_EQ(genres[1].name, "J-Pop");
+    EXPECT_EQ(genres[1].track_count, 1u);
+    EXPECT_EQ(genres[1].artwork_sha256, std::string(64, 'c'));
+
+    auto jpop = catalogue.get_tracks_by_genre("j-pop", 50, 0);
+    ASSERT_EQ(jpop.size(), 1u);
+    EXPECT_EQ(jpop[0].id, "track-3");
+    EXPECT_TRUE(catalogue.get_tracks_by_genre("Unknown", 50, 0).empty());
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST(RemoteArtworkPrefetcher, BoundsPendingQueue) {
+    RemoteMediaTransport transport({"*.hf.co"});
+    struct BlockingRepository : FakeRepository {
+        Result<uint64_t> download_file_with_transport(
+            const RepositoryFileRef&, const std::string&, const CancellationToken&,
+            std::function<void(uint64_t, uint64_t)>,
+            RemoteMediaTransport*) override {
+            std::unique_lock<std::mutex> lock(mu);
+            cv.wait(lock, [&] { return release || cancel.load(); });
+            return Result<uint64_t>::fail(RemoteErrorCode::NotFound, "no object");
+        }
+        std::mutex mu;
+        std::condition_variable cv;
+        std::atomic<bool> release{false};
+        std::atomic<bool> cancel{false};
+    } repo;
+    RemoteArtworkPrefetcher prefetcher(&repo, nullptr, nullptr, &transport,
+                                       [](const ArtworkPrefetchResult&) {});
+    prefetcher.set_max_concurrency(1);
+    prefetcher.set_max_pending_jobs(2);
+    prefetcher.start();
+    EXPECT_TRUE(prefetcher.enqueue(std::string(64, 'a'), 1));
+    EXPECT_TRUE(prefetcher.enqueue(std::string(64, 'b'), 2));
+    // Third unique SHA must be refused while the queue is full.
+    EXPECT_FALSE(prefetcher.enqueue(std::string(64, 'c'), 3));
+    {
+        std::lock_guard<std::mutex> lock(repo.mu);
+        repo.release.store(true);
+        repo.cv.notify_all();
+    }
+    prefetcher.shutdown();
 }
 
 int main(int argc, char** argv) {

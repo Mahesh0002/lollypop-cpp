@@ -288,6 +288,23 @@ bool StorageManager::migrate_schema(int from_version, int to_version) {
         }
     }
 
+    if (from_version < 10) {
+        const char* sql = R"(
+            CREATE TABLE IF NOT EXISTS remote_lyrics (
+                track_id TEXT PRIMARY KEY,
+                text TEXT NOT NULL,
+                synced INTEGER DEFAULT 0,
+                source TEXT DEFAULT ''
+            );
+        )";
+        char* error = nullptr;
+        if (sqlite3_exec(impl_->db, sql, nullptr, nullptr, &error) != SQLITE_OK) {
+            std::cerr << "Schema migration v10 failed: " << (error ? error : "unknown") << std::endl;
+            sqlite3_free(error);
+            return false;
+        }
+    }
+
     if (sqlite3_exec(impl_->db,
                      ("PRAGMA user_version = " + std::to_string(to_version) + ";").c_str(),
                      nullptr, nullptr, nullptr) != SQLITE_OK) {

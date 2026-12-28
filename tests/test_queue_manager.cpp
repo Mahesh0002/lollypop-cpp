@@ -342,6 +342,24 @@ TEST_F(QueueManagerTest, ScalesTo5000Tracks) {
     EXPECT_EQ(*next, 1u);
 }
 
+TEST_F(QueueManagerTest, PeekUpcomingIndicesReturnsOrderedWindow) {
+    qm.set_queue({"a", "b", "c", "d"}, 1);
+    EXPECT_EQ(qm.peek_upcoming_indices(3), (std::vector<size_t>{1, 2, 3}));
+    EXPECT_EQ(qm.peek_upcoming_indices(2), (std::vector<size_t>{1, 2}));
+}
+
+TEST_F(QueueManagerTest, PeekUpcomingIndicesWrapsWithRepeatPlaylist) {
+    qm.set_queue({"a", "b", "c", "d"}, 2);
+    qm.set_repeat(RepeatMode::Playlist);
+    EXPECT_EQ(qm.peek_upcoming_indices(3), (std::vector<size_t>{2, 3, 0}));
+}
+
+TEST_F(QueueManagerTest, PeekUpcomingIndicesRepeatTrackIsCurrentOnly) {
+    qm.set_queue({"a", "b", "c"}, 1);
+    qm.set_repeat(RepeatMode::Track);
+    EXPECT_EQ(qm.peek_upcoming_indices(3), (std::vector<size_t>{1}));
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

@@ -251,7 +251,12 @@ bool StorageManager::set_lyrics(const std::string& track_id, const std::string& 
     // Empty text is an explicit clear, not a cacheable entry: remove any row
     // so a later lookup misses instead of treating "" as permanent lyrics.
     if (text.empty()) return delete_lyrics(track_id);
-    const char* sql = "INSERT OR REPLACE INTO lyrics (track_id, text, synced, source) VALUES (?, ?, ?, ?);";
+    // Remote tracks have no local tracks(id) row, so they use a separate
+    // table without the local-track foreign key.
+    const bool is_remote = track_id.rfind("remote:", 0) == 0;
+    const char* sql = is_remote
+        ? "INSERT OR REPLACE INTO remote_lyrics (track_id, text, synced, source) VALUES (?, ?, ?, ?);"
+        : "INSERT OR REPLACE INTO lyrics (track_id, text, synced, source) VALUES (?, ?, ?, ?);";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
     sqlite3_bind_text(stmt, 1, track_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -264,7 +269,10 @@ bool StorageManager::set_lyrics(const std::string& track_id, const std::string& 
 }
 
 std::optional<Lyrics> StorageManager::get_lyrics(const std::string& track_id) const {
-    const char* sql = "SELECT track_id, text, synced, source FROM lyrics WHERE track_id = ?;";
+    const bool is_remote = track_id.rfind("remote:", 0) == 0;
+    const char* sql = is_remote
+        ? "SELECT track_id, text, synced, source FROM remote_lyrics WHERE track_id = ?;"
+        : "SELECT track_id, text, synced, source FROM lyrics WHERE track_id = ?;";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK) return std::nullopt;
     sqlite3_bind_text(stmt, 1, track_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -282,7 +290,10 @@ std::optional<Lyrics> StorageManager::get_lyrics(const std::string& track_id) co
 }
 
 bool StorageManager::delete_lyrics(const std::string& track_id) {
-    const char* sql = "DELETE FROM lyrics WHERE track_id = ?;";
+    const bool is_remote = track_id.rfind("remote:", 0) == 0;
+    const char* sql = is_remote
+        ? "DELETE FROM remote_lyrics WHERE track_id = ?;"
+        : "DELETE FROM lyrics WHERE track_id = ?;";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
     sqlite3_bind_text(stmt, 1, track_id.c_str(), -1, SQLITE_TRANSIENT);

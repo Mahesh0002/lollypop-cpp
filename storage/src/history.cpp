@@ -170,4 +170,29 @@ StorageManager::get_recent_listening_history(int limit) const {
     return out;
 }
 
+std::vector<std::string>
+StorageManager::get_recently_played_remote_track_ids(int limit,
+                                                     int offset) const {
+    std::vector<std::string> ids;
+    if (limit <= 0 || offset < 0) return ids;
+    const char* sql = R"(
+        SELECT track_id, MAX(started_at) AS last_at
+        FROM listening_history
+        WHERE track_id LIKE 'remote:%'
+        GROUP BY track_id
+        ORDER BY last_at DESC, track_id
+        LIMIT ? OFFSET ?;)";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return ids;
+    sqlite3_bind_int(stmt, 1, limit);
+    sqlite3_bind_int(stmt, 2, offset);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char* text = sqlite3_column_text(stmt, 0);
+        if (text) ids.emplace_back(reinterpret_cast<const char*>(text));
+    }
+    sqlite3_finalize(stmt);
+    return ids;
+}
+
 } // namespace lollypop

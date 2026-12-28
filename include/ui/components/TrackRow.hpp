@@ -92,6 +92,11 @@ public:
         queue_action_cb_ = std::move(cb);
     }
 
+    /// Refresh the artwork image when a previously-missing remote artwork
+    /// becomes available. Only updates this row when `sha` matches the row's
+    /// own artwork_sha256, so a broadcast never clobbers the wrong row.
+    void refresh_artwork(const std::string& sha, const std::string& path);
+
     void set_playing(bool playing);
     void set_liked(bool liked);
     void set_queue_position(int position);  // For queue page: update track number display
@@ -135,6 +140,9 @@ private:
     Track track_;
     TrackRowOptions options_;
     int display_track_number_ = 0;
+    // Content hash of this row's remote artwork; used to match broadcast
+    // artwork_ready notifications to the correct row.
+    std::string artwork_sha256_;
     PlayCallback play_cb_;
     LikeCallback like_cb_;
     QueueActionCallback queue_action_cb_;

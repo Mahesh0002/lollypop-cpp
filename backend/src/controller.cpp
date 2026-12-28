@@ -12,6 +12,7 @@
 #include <glib.h>
 
 #include "remote/cached_cloud_source.hpp"
+#include "remote/remote_catalogue.hpp"
 #include "remote/remote_media_cache.hpp"
 #include "remote/remote_media_ram_cache.hpp"
 #include "remote/remote_media_transport.hpp"
@@ -308,6 +309,8 @@ bool BackendController::initialize() {
     audio_engine_ = std::make_shared<AudioEngine>();
     if (!audio_engine_->initialize()) {
         std::cerr << "BackendController: Failed to initialize audio engine" << std::endl;
+        // remote_service_ holds a raw StorageManager* obtained from storage_.
+        remote_service_.reset();
         storage_.reset();
         return false;
     }
@@ -841,8 +844,15 @@ void BackendController::shutdown() {
     {
         std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
         current_remote_cancel_.request_cancel();
+        current_window_cancel_.request_cancel();
     }
     notify_lyrics_waits();
+    // Reset the dispatcher so queued lyrics callbacks cannot fire after
+    // storage_ / audio_engine_ teardown.
+    lyrics_dispatcher_.reset();
+    // Detach the artwork-ready callback before removing tracked idle sources so
+    // no new idle can be scheduled during teardown.
+    if (remote_service_) remote_service_->set_artwork_ready_callback(nullptr);
     remove_tracked_idle_sources();
 
     // Cancel pending audio recovery retry.
@@ -924,6 +934,9 @@ void BackendController::shutdown() {
         spectrum_subscription_id_ = 0;
     }
     if (audio_engine_) {
+        audio_engine_->set_transport(nullptr);
+        audio_engine_->set_disk_cache(nullptr);
+        audio_engine_->set_ram_cache(nullptr);
         audio_engine_->stop();
     }
     release_current_remote_pin();
@@ -1023,6 +1036,83 @@ void BackendController::load_remote_settings() {
     if (!remote_service_->initialize(settings)) {
         std::cerr << "BackendController: remote subsystem failed to initialize; local playback unaffected" << std::endl;
         remote_service_.reset();
+    } else {
+        // Deliver asynchronously-warmed artwork back to the currently playing
+        // track without blocking the worker that fetched it.
+        remote_service_->set_artwork_ready_callback(
+            [this](std::string artwork_sha256, std::string cached_path) {
+                if (shutdown_complete_) return;
+                std::string path_copy;
+                {
+                    std::lock_guard<std::mutex> lock(remote_artwork_mutex_);
+                    if (remote_artwork_cache_.size() > 256 &&
+                        !remote_artwork_cache_.count(artwork_sha256)) {
+                        remote_artwork_cache_.clear();
+                    }
+                    remote_artwork_cache_[artwork_sha256] =
+                        std::move(cached_path);
+                    path_copy = remote_artwork_cache_[artwork_sha256];
+                }
+                // Marshals to the GTK main thread; never blocks the worker.
+                struct ArtworkIdlePayload {
+                    BackendController* self;
+                    WorkerAliveToken alive;
+                    std::shared_ptr<IdleSourceState> state;
+                    std::string sha;
+                    std::string path;
+                };
+                auto state = std::make_shared<IdleSourceState>();
+                auto* payload = new ArtworkIdlePayload{
+                    this, workers_alive_, state, std::move(artwork_sha256),
+                    std::move(path_copy)};
+                const guint source_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
+                    +[](gpointer data) -> gboolean {
+                        auto* p = static_cast<ArtworkIdlePayload*>(data);
+                        if (p->self && p->alive && p->alive->load() &&
+                            !p->self->shutdown_complete_) {
+                            // Notify listeners (search/browse rows) that
+                            // artwork is ready, on the main thread.
+                            p->self->artwork_ready.emit(p->sha, p->path);
+                            // Only refresh the playing track when this cover
+                            // belongs to it; unrelated prefetches must not
+                            // re-emit track_changed.
+                            if (!p->path.empty()) {
+                                Track updated;
+                                bool have_artwork = false;
+                                {
+                                    std::lock_guard<std::mutex> lock(
+                                        p->self->remote_artwork_mutex_);
+                                    if (!p->self->current_remote_artwork_sha256_
+                                             .empty() &&
+                                        p->sha == p->self->current_remote_artwork_sha256_) {
+                                        auto it =
+                                            p->self->remote_artwork_cache_.find(p->sha);
+                                        if (it != p->self->remote_artwork_cache_.end() &&
+                                            !it->second.empty()) {
+                                            updated = p->self->current_track_;
+                                            updated.artwork_path = it->second;
+                                            p->self->current_track_ = updated;
+                                            have_artwork = true;
+                                        }
+                                    }
+                                }
+                                if (have_artwork)
+                                    p->self->emit_track_changed(updated);
+                            }
+                        }
+                        return G_SOURCE_REMOVE;
+                    },
+                    payload,
+                    +[](gpointer data) {
+                        auto* p = static_cast<ArtworkIdlePayload*>(data);
+                        if (p->self) p->self->finish_idle_source(p->state);
+                        delete p;
+                    });
+                // The artwork callback runs on a prefetcher worker, so the idle
+                // can fire before g_idle_add_full() returns. The shared state
+                // stays alive for both threads even if payload is freed first.
+                publish_idle_source(state, source_id);
+            });
     }
 }
 
@@ -1070,14 +1160,27 @@ void BackendController::on_audio_load_state(uint64_t request_id, LoadState state
                 const std::string entry_id = queue_manager_->current_entry_id();
                 if (!entry_id.empty()) {
                     history_recorded_for_request_ = true;
-                    if (entry_id.rfind("remote:", 0) == 0) {
-                        record_history_entry("remote:" + entry_id.substr(7),
+                    if (!current_remote_track_id_.empty()) {
+                        record_history_entry("remote:" + current_remote_track_id_,
                                              entry_id, "cloud");
                     } else if (!current_track_.id.empty()) {
                         record_history_entry(current_track_.id, entry_id,
                                              "local");
                     }
                 }
+            }
+            if (stats_recorded_for_request_ || history_recorded_for_request_) {
+                auto* payload = new std::pair<BackendController*, WorkerAliveToken>(this, workers_alive_);
+                g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
+                    [](gpointer data) -> gboolean {
+                        auto* p = static_cast<std::pair<BackendController*, WorkerAliveToken>*>(data);
+                        if (p->second && p->second->load() && p->first) {
+                            p->first->schedule_idle_library_changed();
+                        }
+                        return G_SOURCE_REMOVE;
+                    },
+                    payload,
+                    [](gpointer data) { delete static_cast<std::pair<BackendController*, WorkerAliveToken>*>(data); });
             }
             consecutive_error_skips_ = 0;
             if (visualizer_engine_ && audio_engine_) {
@@ -1121,6 +1224,9 @@ RemoteStartResult BackendController::start_remote_queue_entry(const std::string&
 
     current_remote_track_id_ = remote_track_id;
     release_current_remote_pin();
+    // Never leak previous track metadata into a newly started remote track.
+    current_track_ = Track{};
+    duration_ = 0.0;
 
     auto* catalogue = remote_service_->catalogue();
     auto* resolver = remote_service_->resolver();
@@ -1142,6 +1248,10 @@ RemoteStartResult BackendController::start_remote_queue_entry(const std::string&
         }
     }
     if (info) remember_remote_meta(*info, remote_mode_);
+    {
+        std::lock_guard<std::mutex> lock(remote_artwork_mutex_);
+        current_remote_artwork_sha256_ = info ? info->artwork_sha256 : std::string{};
+    }
 
     ResolveRequest request;
     request.remote_track_id = effective_id;
@@ -1246,32 +1356,47 @@ RemoteStartResult BackendController::start_remote_queue_entry(const std::string&
         uint64_t generation;
         ResolveRequest request;
         Result<ResolveResult> result;
+        std::shared_ptr<IdleSourceState> state;
     };
     auto payload = new ResolvePayload{
         workers_alive_, this, generation, request,
-        Result<ResolveResult>::fail(RemoteErrorCode::Internal, "pending")
+        Result<ResolveResult>::fail(RemoteErrorCode::Internal, "pending"),
+        std::make_shared<IdleSourceState>()
     };
 
-    spawn_background_worker([this, token, payload, generation](const WorkerAliveToken& alive) {
-        if (!alive->load() || generation != load_request_generation_.load()) return;
+    if (!spawn_background_worker([this, token, payload, generation](const WorkerAliveToken& alive) {
+        if (!alive->load() || generation != load_request_generation_.load()) {
+            delete payload;
+            return;
+        }
         auto* resolver_ptr = remote_service_ ? remote_service_->resolver() : nullptr;
         payload->result = resolver_ptr ? resolver_ptr->resolve_full(payload->request, token)
                                        : Result<ResolveResult>::fail(
                                              RemoteErrorCode::RepositoryUnavailable,
                                              "resolver unavailable");
-        if (generation != load_request_generation_.load() || !alive->load()) return;
+        if (generation != load_request_generation_.load() || !alive->load()) {
+            delete payload;
+            return;
+        }
 
-        guint id = g_idle_add_full(G_PRIORITY_DEFAULT,
+        const guint id = g_idle_add_full(G_PRIORITY_DEFAULT,
             [](gpointer data) -> gboolean {
                 auto* p = static_cast<ResolvePayload*>(data);
                 if (p->alive && *p->alive && p->self && !p->self->shutdown_complete_) {
                     p->self->apply_remote_resolved(p->generation, std::move(p->result));
                 }
-                delete p;
                 return G_SOURCE_REMOVE;
-            }, payload, nullptr);
-        track_idle_source(id);
-    });
+            }, payload,
+            +[](gpointer data) {
+                auto* p = static_cast<ResolvePayload*>(data);
+                if (p->self) p->self->finish_idle_source(p->state);
+                delete p;
+            });
+        if (payload->self) payload->self->publish_idle_source(payload->state, id);
+    })) {
+        delete payload;
+        return RemoteStartResult::Failed;
+    }
 
     return RemoteStartResult::DeferredRemote;
 }
@@ -1310,7 +1435,12 @@ void BackendController::apply_remote_resolved(uint64_t generation,
         resolved.source.total_size = 0;
     }
     current_media_source_ = resolved.source;
-    current_remote_track_id_ = resolved.remote_track_id;
+    // Local playback resolved through the remote resolver is an ordinary local
+    // track; leaving current_remote_track_id_ set disables error recovery and
+    // mislabels listening history as cloud.
+    current_remote_track_id_ = resolved.origin == MediaOrigin::Local
+                                   ? std::string{}
+                                   : resolved.remote_track_id;
     auto& meta = remote_meta_for(resolved.remote_track_id);
     meta.availability = "available";
     LoadOptions options;
@@ -1371,8 +1501,7 @@ void BackendController::setup_audio_callbacks() {
             }
             return;
         }
-        if (state == AudioEngine::PlaybackState::Paused ||
-            state == AudioEngine::PlaybackState::Buffering) {
+        if (state == AudioEngine::PlaybackState::Buffering) {
             return;
         }
         const bool playing = (state == AudioEngine::PlaybackState::Playing);
@@ -1401,6 +1530,7 @@ void BackendController::setup_audio_callbacks() {
     // End of stream - advance to next track.
     audio_engine_->set_eos_callback([this]() {
         std::cout << "BackendController: End of stream reached" << std::endl;
+        const std::string ended_remote_id = current_remote_track_id_;
         if (queue_manager_->repeat_mode() == RepeatMode::Track) {
             // Repeat-track keeps the same song, so its chunks stay valid.
             position_ = 0.0;
@@ -1418,14 +1548,16 @@ void BackendController::setup_audio_callbacks() {
             // Gapless: the preloaded next track is now active. Refresh state
             // for the new current queue entry.
             const auto entry_id = queue_manager_->current_entry_id();
-            if (entry_id.rfind("remote:", 0) == 0) {
-                current_remote_track_id_ = entry_id.substr(7);
+            const auto track_id = queue_manager_->track_id_at(
+                queue_manager_->current_index());
+            if (track_id.rfind("remote:", 0) == 0) {
+                current_remote_track_id_ = track_id.substr(7);
                 current_track_ = Track{};
-                current_track_.id = "remote:" + current_remote_track_id_;
+                current_track_.id = track_id;
                 duration_ = 0.0; // unknown until metadata resolves
             } else {
                 std::lock_guard<std::mutex> lock(storage_mutex_);
-                current_track_ = storage_->get_track(entry_id);
+                current_track_ = storage_->get_track(track_id);
                 duration_ = current_track_.duration;
             }
             position_ = 0.0;
@@ -1443,11 +1575,16 @@ void BackendController::setup_audio_callbacks() {
                 mpris_server_->update_duration(duration_);
             }
             sync_mpris_capabilities();
-            // Current song ended: drop its RAM chunks and refresh the window.
-            evict_current_remote_from_ram();
-            prefetch_next_queue_track();
+            // The ended song is no longer in the window; drop its RAM chunks
+            // and refresh the window around the new current song.
+            evict_remote_from_ram(ended_remote_id);
+            refresh_remote_cache_window();
         } else {
-            evict_current_remote_from_ram();
+            // Drop the ended song's RAM chunks before advancing; the new
+            // window refresh evicts anything else outside the 3-song window.
+            if (queue_manager_->repeat_mode() != RepeatMode::Track) {
+                evict_remote_from_ram(ended_remote_id);
+            }
             next_track();
         }
     });
@@ -1718,7 +1855,7 @@ void BackendController::dispatch_scan_updates() {
                 save_metadata_cache();
                 fetch_missing_artist_artwork();
                 timing::mark("postscan_scheduled");
-                if (alive->load()) emit_library_changed();
+                if (alive->load()) schedule_idle_library_changed();
             });
         }
         if (result->success && !path.empty()) {
@@ -1827,8 +1964,35 @@ void BackendController::dispatch_lyrics_result() {
 
 void BackendController::track_idle_source(guint id) {
     if (id == 0) return;
-    std::lock_guard<std::mutex> lock(idle_sources_mutex_);
-    idle_source_ids_.push_back(id);
+    bool closed = false;
+    {
+        std::lock_guard<std::mutex> lock(idle_sources_mutex_);
+        closed = idle_sources_closed_;
+        if (!closed) idle_source_ids_.push_back(id);
+    }
+    if (closed && g_main_context_find_source_by_id(nullptr, id)) {
+        g_source_remove(id);
+    }
+}
+
+void BackendController::publish_idle_source(
+    const std::shared_ptr<IdleSourceState>& state, guint id) {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->done) return;
+    state->id = id;
+    track_idle_source(id);
+}
+
+void BackendController::finish_idle_source(
+    const std::shared_ptr<IdleSourceState>& state) {
+    guint id = 0;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->done = true;
+        id = state->id;
+        state->id = 0;
+    }
+    if (id != 0) untrack_idle_source(id);
 }
 
 void BackendController::untrack_idle_source(guint id) {
@@ -1841,19 +2005,23 @@ void BackendController::remove_tracked_idle_sources() {
     std::vector<guint> ids;
     {
         std::lock_guard<std::mutex> lock(idle_sources_mutex_);
+        idle_sources_closed_ = true;
         ids.swap(idle_source_ids_);
     }
-    for (guint id : ids) g_source_remove(id);
+    for (guint id : ids) {
+        if (g_main_context_find_source_by_id(nullptr, id)) g_source_remove(id);
+    }
 }
 
 void BackendController::schedule_idle_library_changed() {
     struct Payload {
         BackendController* self;
         WorkerAliveToken alive;
-        guint id = 0;
+        std::shared_ptr<IdleSourceState> state;
     };
-    auto* payload = new Payload{this, workers_alive_, 0};
-    payload->id = g_idle_add_full(
+    auto state = std::make_shared<IdleSourceState>();
+    auto* payload = new Payload{this, workers_alive_, state};
+    const guint id = g_idle_add_full(
         G_PRIORITY_DEFAULT_IDLE,
         [](gpointer data) -> gboolean {
             auto* p = static_cast<Payload*>(data);
@@ -1865,12 +2033,10 @@ void BackendController::schedule_idle_library_changed() {
         payload,
         [](gpointer data) {
             auto* p = static_cast<Payload*>(data);
-            if (p->self) p->self->untrack_idle_source(p->id);
+            if (p->self) p->self->finish_idle_source(p->state);
             delete p;
         });
-    // Called on the main thread (UI handlers), so this idle cannot have
-    // fired (and been untracked) before the id is recorded.
-    track_idle_source(payload->id);
+    publish_idle_source(state, id);
 }
 
 uint64_t BackendController::register_lyrics_wait(std::function<void()> notify) {
@@ -1908,34 +2074,49 @@ void sleep_alive(const Alive& alive, int ms) {
     }
 }
 
-void BackendController::spawn_background_worker(
+bool BackendController::spawn_background_worker(
     std::function<void(const WorkerAliveToken&)> work) {
     const auto alive = workers_alive_;
-    if (!alive || !alive->load()) return;
+    if (!alive || !alive->load()) return false;
 
     std::lock_guard<std::mutex> lock(workers_mutex_);
-    if (!alive->load()) return;
-    background_workers_.emplace_back([alive, work = std::move(work)]() mutable {
-        try {
-            work(alive);
-        } catch (const std::exception& e) {
-            std::cerr << "BackendController: background worker threw: "
-                      << e.what() << std::endl;
-        } catch (...) {
-            std::cerr << "BackendController: background worker threw unknown exception"
-                      << std::endl;
+    if (!alive->load()) return false;
+    // Reap finished workers at runtime so the handle vector stays bounded.
+    for (auto it = background_workers_.begin(); it != background_workers_.end(); ) {
+        if (it->done->load(std::memory_order_acquire) && it->thread.joinable()) {
+            it->thread.join();
+            it = background_workers_.erase(it);
+        } else {
+            ++it;
         }
+    }
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    background_workers_.push_back({
+        std::thread([alive, done, work = std::move(work)]() mutable {
+            try {
+                work(alive);
+            } catch (const std::exception& e) {
+                std::cerr << "BackendController: background worker threw: "
+                          << e.what() << std::endl;
+            } catch (...) {
+                std::cerr << "BackendController: background worker threw unknown exception"
+                          << std::endl;
+            }
+            done->store(true, std::memory_order_release);
+        }),
+        done
     });
+    return true;
 }
 
 void BackendController::join_background_workers() {
-    std::vector<std::thread> workers;
+    std::vector<BackgroundWorker> workers;
     {
         std::lock_guard<std::mutex> lock(workers_mutex_);
         workers.swap(background_workers_);
     }
     for (auto& worker : workers) {
-        if (worker.joinable()) worker.join();
+        if (worker.thread.joinable()) worker.thread.join();
     }
 }
 
@@ -2048,6 +2229,16 @@ std::vector<Track> BackendController::get_recently_played(int limit) {
     return storage_->get_recently_played(limit);
 }
 
+std::vector<Track> BackendController::get_recently_played_page(int limit, int offset) {
+    std::lock_guard<std::mutex> lock(storage_mutex_);
+    return storage_ ? storage_->get_recently_played_page(limit, offset) : std::vector<Track>{};
+}
+
+std::vector<Album> BackendController::get_album_page(int limit, int offset, bool recently_played) {
+    std::lock_guard<std::mutex> lock(storage_mutex_);
+    return storage_ ? storage_->get_album_page(limit, offset, recently_played) : std::vector<Album>{};
+}
+
 std::vector<Track> BackendController::get_liked_tracks() {
     if (!storage_) return {};
     return storage_->get_liked_tracks();
@@ -2058,9 +2249,10 @@ std::vector<Track> BackendController::search_tracks(const std::string& query,
     std::vector<Track> results;
     if (storage_) results = storage_->search_tracks(query);
     // [NEW] Merge remote catalogue hits (encoded "remote:<id>" ids play
-    // through the existing queue/start path unchanged).
+    // through the existing queue/start path unchanged). Limited to 50 results
+    // per page so the UI never builds hundreds of rows at once.
     if (remote_service_ && remote_service_->enabled()) {
-        for (auto& track : remote_service_->search_tracks(query, cancel))
+        for (auto& track : remote_service_->search_tracks(query, 50, 0, cancel))
             results.push_back(std::move(track));
     }
     return results;
@@ -2309,6 +2501,23 @@ void BackendController::request_lyrics(
             track = storage_->get_track(track_id);
         }
 
+        // Remote tracks live in the cloud catalogue, not local storage.
+        // Resolve their artist/title so external lyrics providers can match.
+        if (track_id.rfind("remote:", 0) == 0) {
+            const std::string remote_id = track_id.substr(7);
+            if (remote_service_ && remote_service_->catalogue()) {
+                if (auto info = remote_service_->catalogue()->get_track(remote_id)) {
+                    if (track.artist.empty()) track.artist = info->artist;
+                    if (track.title.empty()) track.title = info->title;
+                }
+            }
+            if ((track.artist.empty() || track.title.empty()) &&
+                current_remote_track_id_ == remote_id) {
+                if (track.artist.empty()) track.artist = current_track_.artist;
+                if (track.title.empty()) track.title = current_track_.title;
+            }
+        }
+
         // The callback may run synchronously from cache or later on the lyrics
         // worker. The alive token prevents teardown races in both cases.
         lyrics_manager_->request_lyrics(
@@ -2441,8 +2650,17 @@ std::vector<Track> BackendController::get_tracks_by_genre(
 }
 
 std::vector<std::pair<std::string, int>> BackendController::get_genre_track_counts() {
-    std::lock_guard<std::mutex> lock(storage_mutex_);
-    return storage_->get_genre_track_counts();
+    std::lock_guard<std::mutex> lock(read_caches_mutex_);
+    // Revision-based cache: only re-query when the library has changed.
+    if (genre_cache_revision_ != library_revision_) {
+        if (storage_) {
+            genre_counts_cache_ = storage_->get_genre_track_counts();
+        } else {
+            genre_counts_cache_.clear();
+        }
+        genre_cache_revision_ = library_revision_;
+    }
+    return genre_counts_cache_;
 }
 
 std::vector<std::string> BackendController::get_library_roots() {
@@ -2551,7 +2769,7 @@ void BackendController::fetch_artist_artwork(
             if (auto local = find_local_artist_artwork(artist); !local.empty()) {
                 const bool ok = storage_->update_artist_artwork(artist_id, local);
                 if (ok) {
-                    emit_library_changed();
+                    schedule_idle_library_changed();
                     save_metadata_cache();
                 }
                 if (callback && alive->load()) callback(ok);
@@ -2585,7 +2803,7 @@ void BackendController::fetch_artist_artwork(
 
             bool success = storage_->update_artist_artwork(artist_id, local_path);
             if (success) {
-                emit_library_changed();
+                schedule_idle_library_changed();
                 save_metadata_cache();
                 if (artwork_manager_) {
                     artwork_manager_->invalidate(ArtworkManager::make_key("", artist.name));
@@ -2616,7 +2834,7 @@ void BackendController::fetch_missing_artist_artwork() {
         if (changed && alive->load()) {
             // Refresh both the in-memory read model and the on-disk snapshot
             // so a restart cannot restore stale empty artwork paths.
-            emit_library_changed();
+            schedule_idle_library_changed();
             save_metadata_cache();
         }
     });
@@ -2771,7 +2989,7 @@ void BackendController::apply_local_metadata_pipeline() {
         std::cout << "BackendController: imported " << lyrics_imported
                   << " local lyrics entries" << std::endl;
     }
-    if (metadata_changed) emit_library_changed();
+    if (metadata_changed) schedule_idle_library_changed();
 }
 
 void BackendController::refresh_album_artwork_from_itunes(bool force) {
@@ -2838,7 +3056,7 @@ void BackendController::refresh_album_artwork_from_itunes(bool force) {
                 if (!alive->load() || !storage_) return;
                 storage_->set_preference(kPrefKey, "1");
             }
-            if (refreshed > 0 && alive->load()) emit_library_changed();
+            if (refreshed > 0 && alive->load()) schedule_idle_library_changed();
         });
 }
 
@@ -3025,6 +3243,20 @@ std::vector<Track> BackendController::get_tracks_by_ids(
     return storage_->get_tracks_by_ids(track_ids);
 }
 
+TrackPage BackendController::get_track_page(
+    const std::string& sort_column,
+    bool ascending,
+    const std::string& genre_filter,
+    const std::string& last_sort_value,
+    const std::string& last_id,
+    int page_size) {
+    std::lock_guard<std::mutex> lock(storage_mutex_);
+    // Storage handles descending natively (DESC ordering + < cursor).
+    return storage_->get_track_page(
+        page_size, sort_column, !ascending, last_sort_value, last_id,
+        genre_filter);
+}
+
 void BackendController::play_track(const std::string& track_id) {
     std::cerr << "BackendController: play_track(" << track_id << ")" << std::endl;
     play_tracks({track_id}, 0);
@@ -3062,6 +3294,23 @@ bool BackendController::enqueue_remote_track(const std::string& remote_track_id,
     user_started_playback_ = true;
     persist_queue();
     emit_queue_changed();
+    refresh_remote_cache_window();
+    return true;
+}
+
+bool BackendController::insert_remote_into_queue(const std::string& remote_track_id,
+                                                 size_t index) {
+    if (remote_track_id.empty()) return false;
+    if (remote_service_ && remote_service_->catalogue()) {
+        if (auto info = remote_service_->catalogue()->get_track(remote_track_id))
+            remember_remote_meta(*info, remote_mode_);
+    }
+    remote_meta_for(remote_track_id);
+    if (!queue_manager_->insert("remote:" + remote_track_id, index)) return false;
+    user_started_playback_ = true;
+    persist_queue();
+    emit_queue_changed();
+    refresh_remote_cache_window();
     return true;
 }
 
@@ -3075,11 +3324,8 @@ void BackendController::set_remote_source_preference(SourcePreference preference
 
 void BackendController::refresh_remote_catalogue() {
     if (!remote_service_ || !remote_service_->enabled()) return;
+    // Catalogue refresh must not be cancelled by playback starting a new track.
     CancellationToken token;
-    {
-        std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
-        token = current_remote_cancel_;
-    }
     auto* service = remote_service_.get();
     spawn_background_worker([this, service, token](const WorkerAliveToken& alive) {
         if (!alive->load()) return;
@@ -3116,6 +3362,10 @@ bool BackendController::start_queue_index(size_t index) {
     }
     release_current_remote_pin();
     current_remote_track_id_.clear();
+    {
+        std::lock_guard<std::mutex> lock(remote_artwork_mutex_);
+        current_remote_artwork_sha256_.clear();
+    }
     current_media_source_ = MediaSource{};
     stats_recorded_for_request_ = false;
     history_recorded_for_request_ = false;
@@ -3145,11 +3395,18 @@ bool BackendController::start_queue_index(size_t index) {
 
         if (current_track_.id.empty()) {
             std::cerr << "BackendController: Track not found in queue" << std::endl;
+            set_buffering(false);
+            set_playing(false);
+            return false;
         } else if (current_track_.file_path.empty()) {
             std::cerr << "BackendController: Track has no file path: "
                       << current_track_.title << std::endl;
+            set_buffering(false);
+            set_playing(false);
+            return false;
         } else if (audio_source_enabled_) {
-            MediaSource source{MediaTransport::LocalFile, current_track_.file_path, "local"};
+            MediaSource source{MediaTransport::LocalFile, current_track_.file_path,
+                               "local", {}, 0};
             LoadOptions options;
             options.load_generation = generation;
             options.expected_duration = duration_ > 0 ? std::optional<double>(duration_)
@@ -3189,26 +3446,24 @@ bool BackendController::start_queue_index(size_t index) {
     }
     sync_mpris_capabilities();
 
-    // Preload the next queue track for gapless playback (if gapless enabled).
-    if (audio_engine_->is_gapless_enabled()) {
-        prefetch_next_queue_track();
-    }
-
     return playing_;
 }
 
-void BackendController::evict_current_remote_from_ram() {
-    if (!remote_ram_cache_) return;
-    std::string sha = current_media_source_.content_id;
-    if (sha.empty() && !current_remote_track_id_.empty()) {
-        auto it = remote_meta_.find(current_remote_track_id_);
+void BackendController::evict_remote_from_ram(const std::string& remote_track_id) {
+    if (!remote_ram_cache_ || remote_track_id.empty()) return;
+    std::string sha;
+    if (remote_track_id == current_remote_track_id_) {
+        sha = current_media_source_.content_id;
+    }
+    if (sha.empty()) {
+        auto it = remote_meta_.find(remote_track_id);
         if (it != remote_meta_.end()) sha = it->second.sha256;
     }
     if (!sha.empty()) remote_ram_cache_->evict_content(sha);
 }
 
-void BackendController::prefetch_next_queue_track() {
-    refresh_remote_cache_window();
+void BackendController::evict_current_remote_from_ram() {
+    evict_remote_from_ram(current_remote_track_id_);
 }
 
 void BackendController::refresh_remote_cache_window() {
@@ -3219,15 +3474,16 @@ void BackendController::refresh_remote_cache_window() {
     auto* resolver = remote_service_->resolver();
     if (!resolver) return;
 
-    // Cancel the previous window job before starting a new one.
+    // Cancel the previous window job and claim a new generation atomically.
     CancellationToken token;
+    uint64_t window_gen = 0;
     {
         std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
         current_window_cancel_.request_cancel();
         current_window_cancel_ = CancellationToken();
         token = current_window_cancel_;
+        window_gen = ++cache_window_generation_;
     }
-    const uint64_t window_gen = ++cache_window_generation_;
 
     const auto indices = queue_manager_->peek_upcoming_indices(3);
     if (indices.empty()) {
@@ -3273,6 +3529,20 @@ void BackendController::refresh_remote_cache_window() {
             request.remote_track_id = entry.remote_track_id;
             request.preference = preference;
             request.request_generation = window_gen;
+            if (this->storage_) {
+                std::optional<StorageManager::TrackAssociation> assoc;
+                {
+                    std::lock_guard<std::mutex> slock(this->storage_mutex_);
+                    assoc = this->storage_->get_association_for_remote(
+                        entry.remote_track_id);
+                }
+                if (assoc) {
+                    request.local_track_id = assoc->local_track_id;
+                    std::lock_guard<std::mutex> slock(this->storage_mutex_);
+                    Track local = this->storage_->get_track(assoc->local_track_id);
+                    if (!local.id.empty()) request.local_file_path = local.file_path;
+                }
+            }
             auto meta = resolver->resolve_metadata(request);
             if (!meta || token.cancelled()) continue;
             auto stream = resolver->resolve_stream_url(
@@ -3295,17 +3565,28 @@ void BackendController::refresh_remote_cache_window() {
 
         // Apply the priority window (current > next > next-next). This evicts
         // the previous song and any chunks outside the window immediately.
+        // Guard generation + application with the same mutex used to bump the
+        // generation so a newer track switch cannot be overwritten by a stale
+        // window job.
         std::vector<std::string> ordered_ids;
         ordered_ids.reserve(songs.size());
         for (const auto& s : songs) ordered_ids.push_back(s.sha256);
-        ram_cache->set_priority_window(ordered_ids);
+        {
+            std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
+            if (!alive->load() || token.cancelled() ||
+                window_gen != cache_window_generation_.load()) {
+                return;
+            }
+            ram_cache->set_priority_window(ordered_ids);
+        }
 
         // Prefetch full songs in priority order, chunk by chunk. Each read_at
         // promotes chunks from disk/cloud into the bounded RAM cache.
         for (const auto& s : songs) {
+            // Window worker drives reads itself; no separate prefetch thread.
             CachedCloudSource source(s.sha256, s.url, /*total_size=*/0,
                                      chunk_size, ram_cache, disk_cache,
-                                     transport);
+                                     transport, /*start_prefetch_worker=*/false);
             std::vector<uint8_t> chunk;
             for (uint64_t offset = 0;; offset += chunk_size) {
                 if (!alive->load() || token.cancelled() ||
@@ -3321,10 +3602,15 @@ void BackendController::refresh_remote_cache_window() {
 
 void BackendController::update_play_statistics() {
     if (current_track_.id.empty()) return;
+    // Remote IDs are not rows in local SQLite; recording them violates the
+    // local-storage invariant and pollutes play counts.
+    if (current_track_.id.rfind("remote:", 0) == 0) return;
     {
         std::lock_guard<std::mutex> lock(storage_mutex_);
-        storage_->update_play_count(current_track_.id);
-        storage_->update_last_played(current_track_.id);
+        if (storage_) {
+            storage_->update_play_count(current_track_.id);
+            storage_->update_last_played(current_track_.id);
+        }
     }
     invalidate_read_caches();
     current_track_.play_count++;
@@ -3506,12 +3792,32 @@ bool BackendController::is_bit_perfect_mode() const {
 
 void BackendController::stop() {
     cancel_sleep_timer();
+    load_request_generation_.fetch_add(1);
+    active_engine_request_ = 0;
+    if (seek_debounce_timer_id_ != 0) {
+        g_source_remove(seek_debounce_timer_id_);
+        seek_debounce_timer_id_ = 0;
+    }
+    if (audio_error_retry_timer_id_ != 0) {
+        g_source_remove(audio_error_retry_timer_id_);
+        audio_error_retry_timer_id_ = 0;
+    }
+    audio_error_recovery_scheduled_.store(false);
+    current_remote_track_id_.clear();
+    current_media_source_ = MediaSource{};
+    duration_ = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(remote_artwork_mutex_);
+        current_remote_artwork_sha256_.clear();
+    }
     {
         std::lock_guard<std::mutex> lock(remote_cancel_mutex_);
+        current_remote_cancel_.request_cancel();
         current_window_cancel_.request_cancel();
         current_window_cancel_ = CancellationToken();
+        ++cache_window_generation_;
     }
-    ++cache_window_generation_;
+    release_current_remote_pin();
     evict_current_remote_from_ram();
     if (remote_ram_cache_) remote_ram_cache_->set_priority_window({});
     if (audio_engine_) audio_engine_->clear_preloaded_next_track();
@@ -3594,10 +3900,11 @@ void BackendController::previous_track() {
 }
 
 void BackendController::seek(double position_seconds) {
+    const double max_position = duration_ > 0.0 ? duration_ : 0.0;
     // Check if the active source can seek; if not, clamp to current position
     // and emit the update without issuing a real seek.
     if (!playback_source_manager_->can_seek()) {
-        position_ = std::clamp(position_seconds, 0.0, duration_);
+        position_ = std::clamp(position_seconds, 0.0, max_position);
         emit_position_changed(position_, duration_);
         if (mpris_server_) {
             mpris_server_->update_position(position_);
@@ -3608,7 +3915,7 @@ void BackendController::seek(double position_seconds) {
 
     // Debounce: store the pending seek and schedule a timer.
     // 200ms debounce window (within the 150-250ms requirement).
-    pending_seek_position_ = std::clamp(position_seconds, 0.0, duration_);
+    pending_seek_position_ = std::clamp(position_seconds, 0.0, max_position);
 
     // Mark a seek as in flight so periodic position callbacks do not
     // overwrite the optimistic scrub position before the debounce commits.
@@ -3840,6 +4147,8 @@ bool BackendController::enqueue_track(const std::string& track_id, bool next) {
 bool BackendController::insert_into_queue(const std::string& track_id,
                                           size_t index) {
     if (track_id.empty()) return false;
+    if (track_id.rfind("remote:", 0) == 0)
+        return insert_remote_into_queue(track_id.substr(7), index);
     Track track;
     {
         std::lock_guard<std::mutex> lock(storage_mutex_);
@@ -3855,11 +4164,16 @@ bool BackendController::insert_into_queue(const std::string& track_id,
 }
 
 bool BackendController::remove_from_queue(size_t index) {
+    const size_t old_current = queue_manager_->current_index();
     if (!queue_manager_->remove(index)) return false;
     if (queue_manager_->is_empty()) {
         stop();
-    } else if (index == queue_manager_->current_index()) {
+    } else if (index == old_current) {
+        // Removing the playing entry makes the entry that shifted into
+        // old_current the new current track.
         start_queue_index(queue_manager_->current_index());
+    } else {
+        refresh_remote_cache_window();
     }
     persist_queue();
     emit_queue_changed();
@@ -3882,6 +4196,13 @@ bool BackendController::play_queue_index(size_t index) {
 
 void BackendController::clear_queue() {
     queue_manager_->clear();
+    // Clear the legacy v1 queue too; persist_queue() intentionally skips it
+    // when no local entries remain, which would resurrect the old queue.
+    if (storage_) {
+        std::lock_guard<std::mutex> lock(storage_mutex_);
+        storage_->set_preference("player.queue", "");
+        storage_->set_preference("player.queue_index", "0");
+    }
     persist_queue();
     stop();
     emit_queue_changed();
@@ -3944,6 +4265,7 @@ void BackendController::set_repeat(bool enabled) {
     sync_mpris_capabilities();
     emit_repeat_changed(repeat_on);
     emit_repeat_one_changed(repeat_one_on);
+    refresh_remote_cache_window();
 }
 
 void BackendController::set_repeat_one(bool enabled) {
@@ -3971,6 +4293,7 @@ void BackendController::set_repeat_one(bool enabled) {
     sync_mpris_capabilities();
     emit_repeat_changed(repeat_on);
     emit_repeat_one_changed(repeat_one_on);
+    refresh_remote_cache_window();
 }
 
 bool BackendController::get_shuffle() const {
@@ -4170,7 +4493,12 @@ void BackendController::emit_visualization_changed(const std::vector<float>& poi
 
 void BackendController::emit_library_changed() {
     invalidate_read_caches();
-    for (auto& cb : library_changed_callbacks_) {
+    std::vector<std::function<void()>> callbacks;
+    {
+        std::lock_guard<std::mutex> lock(library_changed_mutex_);
+        callbacks = library_changed_callbacks_;
+    }
+    for (auto& cb : callbacks) {
         if (cb) cb();
     }
 }
@@ -4183,6 +4511,9 @@ void BackendController::invalidate_read_caches() {
     albums_cache_.clear();
     artists_cache_valid_ = false;
     artists_cache_.clear();
+    // Increment revision so all revision-based caches (genre counts, etc.)
+    // are invalidated on the next read.
+    ++library_revision_;
 }
 
 bool BackendController::load_metadata_cache() {

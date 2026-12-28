@@ -147,6 +147,14 @@ RemoteMediaTransport::~RemoteMediaTransport() {
         share_->share = nullptr;
     }
 }
+
+void RemoteMediaTransport::set_timeouts(long connect_timeout_seconds,
+                                        long low_speed_limit_bps,
+                                        long low_speed_time_seconds) {
+    connect_timeout_ = connect_timeout_seconds > 0 ? connect_timeout_seconds : 1;
+    low_speed_limit_ = low_speed_limit_bps > 0 ? low_speed_limit_bps : 1;
+    low_speed_time_ = low_speed_time_seconds > 0 ? low_speed_time_seconds : 1;
+}
 namespace {
 struct PerformOutcome {
     CURLcode rc = CURLE_OK;
@@ -159,7 +167,8 @@ PerformOutcome perform_once(const std::string& url, const std::optional<std::str
                             const CancellationToken& cancel,
                             const RemoteMediaTransport::ProgressCallback& progress,
                             const std::string& range_header,
-                            CURLSH* share) {
+                            CURLSH* share, long connect_timeout_seconds,
+                            long low_speed_limit_bps, long low_speed_time_seconds) {
     PerformOutcome out;
     CURL* curl = curl_easy_init();
     if (!curl) { out.rc = CURLE_FAILED_INIT; return out; }
@@ -189,9 +198,9 @@ PerformOutcome perform_once(const std::string& url, const std::optional<std::str
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xfer_cb);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &ctx);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connect_timeout_seconds);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, low_speed_limit_bps);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, low_speed_time_seconds);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "lollypop-cpp/remote");
@@ -226,7 +235,8 @@ Result<HttpResult> follow_manually(RemoteMediaTransport* self, const std::string
             return Result<HttpResult>::fail(RemoteErrorCode::Cancelled, "cancelled");
         }
         PerformOutcome o = perform_once(url, current_token, header_only, file, cancel, progress,
-                                        range_header, share);
+                                        range_header, share, self->connect_timeout(),
+                                        self->low_speed_limit(), self->low_speed_time());
         result.headers = o.headers;
         result.http_status = static_cast<int>(o.code);
         result.final_url = o.effective_url.empty() ? url : o.effective_url;
@@ -346,9 +356,9 @@ Result<std::vector<uint8_t>> RemoteMediaTransport::download_range(
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xfer_cb);
         curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &ctx);
         curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
-        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
-        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connect_timeout_);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, low_speed_limit_);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, low_speed_time_);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
         curl_easy_setopt(curl, CURLOPT_USERAGENT, "lollypop-cpp/remote");

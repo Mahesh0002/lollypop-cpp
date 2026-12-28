@@ -26,6 +26,11 @@ public:
 
     // --- Albums ---
     virtual std::vector<Album> get_all_albums() = 0;
+    // Bounded browse pages, ordered by title or most recent track play.
+    virtual std::vector<Album> get_album_page(int limit, int offset, bool recently_played) {
+        (void)limit; (void)offset; (void)recently_played;
+        return {};
+    }
     virtual std::vector<Album> get_albums_by_artist(const std::string& artist_id) = 0;
     virtual Album get_album(const std::string& album_id) = 0;
     virtual std::vector<Album> get_favourite_albums() = 0;
@@ -86,6 +91,10 @@ public:
     virtual std::vector<Track> get_all_tracks() = 0;
     virtual std::vector<Track> get_recently_added(int limit = 20) = 0;
     virtual std::vector<Track> get_recently_played(int limit = 20) = 0;
+    virtual std::vector<Track> get_recently_played_page(int limit, int offset) {
+        (void)limit; (void)offset;
+        return {};
+    }
     virtual std::vector<Track> get_liked_tracks() = 0;
     virtual Track get_track(const std::string& track_id) = 0;
 
@@ -111,6 +120,18 @@ public:
     /// Lazy retrieval of full track details for the given IDs.
     virtual std::vector<Track> get_tracks_by_ids(
         const std::vector<std::string>& trackIds) = 0;
+
+    /// Fetch one page of tracks using keyset pagination.
+    /// descending inverts the sort direction. last_sort_value/last_id form the
+    /// cursor from a previous page's TrackPage. Returns tracks plus the cursor
+    /// for the next page.
+    virtual TrackPage get_track_page(
+        const std::string& sort_column,
+        bool ascending,
+        const std::string& genre_filter,
+        const std::string& last_sort_value,
+        const std::string& last_id,
+        int page_size) = 0;
 
     // --- Artwork references ---
     virtual std::string get_artwork_path_for_track(const std::string& track_id) = 0;

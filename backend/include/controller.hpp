@@ -22,10 +22,12 @@
 #include <thread>
 #include <optional>
 #include <cstddef>
+#include <cstdint>
 #include <chrono>
 #include <unordered_map>
 
 #include <glib.h>
+#include <sigc++/sigc++.h>
 
 #include "types.hpp"
 
@@ -101,6 +103,7 @@ public:
     std::vector<Track> get_all_tracks();
     std::vector<Track> get_recently_added(int limit = 20);
     std::vector<Track> get_recently_played(int limit = 20);
+    std::vector<Track> get_recently_played_page(int limit, int offset) override;
     std::vector<Track> get_liked_tracks();
     std::vector<Track> search_tracks(const std::string& query,
                                      const CancellationToken& cancel = {});
@@ -108,6 +111,7 @@ public:
 
     // Album queries
     std::vector<Album> get_all_albums();
+    std::vector<Album> get_album_page(int limit, int offset, bool recently_played) override;
     std::vector<Album> get_albums_by_artist(const std::string& artist_id);
     Album get_album(const std::string& album_id);
 
@@ -140,6 +144,16 @@ public:
         const std::string& sort_column, bool ascending, const std::string& genre_filter = "");
     std::vector<Track> get_tracks_by_ids(
         const std::vector<std::string>& track_ids);
+
+    // Keyset pagination page: returns a page of tracks plus the cursor
+    // needed to fetch the next page. Uses lollypop::TrackPage from types.hpp.
+    TrackPage get_track_page(
+        const std::string& sort_column,
+        bool ascending,
+        const std::string& genre_filter,
+        const std::string& last_sort_value,
+        const std::string& last_id,
+        int page_size);
 
     // Playlist queries
     std::vector<Playlist> get_all_playlists();
@@ -304,9 +318,16 @@ public:
     // track IDs; they are never written into local storage as local IDs.
     void play_remote_track(const std::string& remote_track_id);
     bool enqueue_remote_track(const std::string& remote_track_id, bool next = false);
+    bool insert_remote_into_queue(const std::string& remote_track_id, size_t index);
     void refresh_remote_catalogue();
     void set_remote_source_preference(SourcePreference preference);
     SourcePreference get_remote_source_preference() const { return remote_mode_; }
+
+    // Emitted on the GTK main thread when remote artwork becomes available.
+    // Payload: (artwork_sha256, cached_path). Observers (e.g. search results)
+    // refresh stale rows without requiring a re-search.
+    sigc::signal<void(const std::string& artwork_sha256, const std::string& cached_path)>
+        artwork_ready;
     void add_buffering_progress_callback(BufferingProgressCallback cb) override {
         buffering_progress_callbacks_.push_back(std::move(cb));
     }
@@ -346,6 +367,7 @@ public:
         visualization_callbacks_.push_back(std::move(cb));
     }
     void add_library_changed_callback(std::function<void()> cb) {
+        std::lock_guard<std::mutex> lock(library_changed_mutex_);
         library_changed_callbacks_.push_back(std::move(cb));
     }
     void add_shuffle_changed_callback(ShuffleChangedCallback cb) override {
@@ -384,6 +406,7 @@ public:
         if (cb) visualization_callbacks_.push_back(std::move(cb));
     }
     void set_library_changed_callback(std::function<void()> cb) override {
+        std::lock_guard<std::mutex> lock(library_changed_mutex_);
         library_changed_callbacks_.clear();
         if (cb) library_changed_callbacks_.push_back(std::move(cb));
     }
@@ -447,6 +470,22 @@ private:
     // can remove them before teardown instead of firing into a dead object.
     std::mutex idle_sources_mutex_;
     std::vector<guint> idle_source_ids_;
+
+    // Serializes publishing an idle source ID with its destroy notify so a
+    // fast idle can never race the worker that created it.
+    struct IdleSourceState {
+        std::mutex mutex;
+        guint id = 0;
+        bool done = false;
+    };
+    void publish_idle_source(const std::shared_ptr<IdleSourceState>& state, guint id);
+    void finish_idle_source(const std::shared_ptr<IdleSourceState>& state);
+
+    struct BackgroundWorker {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> done;
+    };
+    bool idle_sources_closed_ = false;
     // CTL-1: notifiers for in-flight LyricsFetchWait condition variables,
     // woken when workers_alive_ is cleared so shutdown does not stall.
     std::mutex lyrics_waits_mutex_;
@@ -475,7 +514,12 @@ private:
     std::unordered_map<std::string, RemoteQueueMeta> remote_meta_;
     MediaSource current_media_source_;
     std::string current_remote_track_id_;
+    std::string current_remote_artwork_sha256_;
     std::string current_pinned_sha256_;
+    // Artwork paths warmed asynchronously by the remote artwork prefetcher,
+    // keyed by artwork sha256. Guarded by remote_artwork_mutex_.
+    std::unordered_map<std::string, std::string> remote_artwork_cache_;
+    mutable std::mutex remote_artwork_mutex_;
     std::atomic<uint64_t> load_request_generation_{0};
     uint64_t active_engine_request_ = 0;
     bool stats_recorded_for_request_ = false;
@@ -495,6 +539,7 @@ private:
     std::vector<OutputDeviceChangedCallback> output_device_changed_callbacks_;
     std::string output_device_;
     std::vector<VisualizationCallback> visualization_callbacks_;
+    std::mutex library_changed_mutex_;
     std::vector<std::function<void()>> library_changed_callbacks_;
     std::vector<ShuffleChangedCallback> shuffle_changed_callbacks_;
     std::vector<RepeatChangedCallback> repeat_changed_callbacks_;
@@ -515,6 +560,15 @@ private:
     std::vector<Album> albums_cache_;
     bool artists_cache_valid_ = false;
     std::vector<Artist> artists_cache_;
+
+    // Library revision counter for cache invalidation. Increments on every
+    // library mutation (track added/removed, genre changed, etc.).
+    uint64_t library_revision_ = 0;
+
+    // Genre count cache with revision-based invalidation. Avoids re-running
+    // the GROUP BY query every time the genre picker is rebuilt.
+    uint64_t genre_cache_revision_ = UINT64_MAX;
+    std::vector<std::pair<std::string, int>> genre_counts_cache_;
 
     // Lyrics result dispatcher (marshals async lyrics to GTK main thread).
     std::unique_ptr<Glib::Dispatcher> lyrics_dispatcher_;
@@ -549,13 +603,13 @@ private:
     // deferred saved-queue restore never clobbers their choice.
     bool user_started_playback_ = false;
     // shutdown() can be invoked explicitly and again from the destructor.
-    bool shutdown_complete_ = false;
+    std::atomic<bool> shutdown_complete_{false};
 
     // All ad-hoc background workers are tracked and joined during shutdown.
     // The token is cleared before teardown so workers can exit before their
     // blocking network/lyrics waits complete.
     std::mutex workers_mutex_;
-    std::vector<std::thread> background_workers_;
+    std::vector<BackgroundWorker> background_workers_;
     WorkerAliveToken workers_alive_ = std::make_shared<std::atomic<bool>>(true);
 
     // Current playback state - owned solely by PlaybackController (this class).
@@ -639,7 +693,7 @@ private:
     void dispatch_scan_updates();
     void dispatch_lyrics_result();
 
-    void spawn_background_worker(std::function<void(const WorkerAliveToken&)> work);
+    bool spawn_background_worker(std::function<void(const WorkerAliveToken&)> work);
     void track_idle_source(guint id);
     void untrack_idle_source(guint id);
     void remove_tracked_idle_sources();
@@ -671,8 +725,8 @@ private:
     void record_history_entry(const std::string& track_id,
                               const std::string& entry_id,
                               const std::string& source);
-    void prefetch_next_queue_track();
     void refresh_remote_cache_window();
+    void evict_remote_from_ram(const std::string& remote_track_id);
     void evict_current_remote_from_ram();
 
     bool load_metadata_cache();

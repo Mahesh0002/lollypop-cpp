@@ -22,7 +22,8 @@ CachedCloudSource::CachedCloudSource(std::string content_id,
                                      uint64_t total_size, size_t chunk_size,
                                      RemoteMediaRamCache* ram_cache,
                                      RemoteMediaCache* disk_cache,
-                                     RemoteMediaTransport* transport)
+                                     RemoteMediaTransport* transport,
+                                     bool start_prefetch_worker)
     : content_id_(std::move(content_id)),
       stream_url_(std::move(stream_url)),
       total_size_(total_size),
@@ -31,7 +32,9 @@ CachedCloudSource::CachedCloudSource(std::string content_id,
       disk_cache_(disk_cache),
       transport_(transport),
       prefetch_(std::make_unique<PrefetchState>()) {
-    prefetch_->worker = std::thread(&CachedCloudSource::prefetch_loop, this);
+    if (start_prefetch_worker) {
+        prefetch_->worker = std::thread(&CachedCloudSource::prefetch_loop, this);
+    }
 }
 
 CachedCloudSource::~CachedCloudSource() {

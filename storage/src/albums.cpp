@@ -279,4 +279,45 @@ bool StorageManager::is_album_favorited(const std::string& album_id) {
     return favorite;
 }
 
+std::vector<Album> StorageManager::get_album_page(int limit, int offset, bool recently_played) {
+    std::vector<Album> albums;
+    if (limit <= 0 || offset < 0) return albums;
+    const char* sql = recently_played
+        ? "SELECT a.id, a.title, a.artist, a.year, a.artwork_path, a.date_added, a.favorite "
+          "FROM albums a JOIN album_tracks at ON at.album_id = a.id "
+          "JOIN tracks t ON t.id = at.track_id WHERE t.last_played > 0 "
+          "GROUP BY a.id ORDER BY MAX(t.last_played) DESC, a.id LIMIT ? OFFSET ?;"
+        : "SELECT id, title, artist, year, artwork_path, date_added, favorite "
+          "FROM albums ORDER BY title COLLATE NOCASE, id LIMIT ? OFFSET ?;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK) return albums;
+    sqlite3_bind_int(stmt, 1, limit);
+    sqlite3_bind_int(stmt, 2, offset);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        Album album;
+        album.id = column_text(stmt, 0);
+        album.title = column_text(stmt, 1);
+        album.artist = column_text(stmt, 2);
+        album.year = sqlite3_column_int(stmt, 3);
+        album.artwork_path = column_text(stmt, 4);
+        album.date_added = sqlite3_column_int64(stmt, 5);
+        album.favorite = sqlite3_column_int(stmt, 6) != 0;
+        albums.push_back(std::move(album));
+    }
+    sqlite3_finalize(stmt);
+    // Fetch only the selected albums' playback IDs, not full Track records.
+    const char* ids_sql = "SELECT t.id FROM tracks t JOIN album_tracks at ON at.track_id = t.id "
+                          "WHERE at.album_id = ? ORDER BY t.disc_number, t.track_number, t.id;";
+    if (sqlite3_prepare_v2(impl_->db, ids_sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        for (auto& album : albums) {
+            sqlite3_bind_text(stmt, 1, album.id.c_str(), -1, SQLITE_TRANSIENT);
+            while (sqlite3_step(stmt) == SQLITE_ROW) album.track_ids.push_back(column_text(stmt, 0));
+            sqlite3_reset(stmt);
+            sqlite3_clear_bindings(stmt);
+        }
+        sqlite3_finalize(stmt);
+    }
+    return albums;
+}
+
 } // namespace lollypop

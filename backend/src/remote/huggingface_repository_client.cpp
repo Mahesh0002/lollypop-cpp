@@ -83,9 +83,17 @@ Result<uint64_t> HuggingFaceRepositoryClient::download_catalogue(
 Result<uint64_t> HuggingFaceRepositoryClient::download_file(
     const RepositoryFileRef& ref, const std::string& destination,
     const CancellationToken& cancel, std::function<void(uint64_t, uint64_t)> progress) {
+    return download_file_with_transport(ref, destination, cancel,
+                                        std::move(progress), nullptr);
+}
+Result<uint64_t> HuggingFaceRepositoryClient::download_file_with_transport(
+    const RepositoryFileRef& ref, const std::string& destination,
+    const CancellationToken& cancel, std::function<void(uint64_t, uint64_t)> progress,
+    RemoteMediaTransport* transport) {
     std::string url = repository_file_url(ref.path);
-    auto res = transport_.download_to_file(url, token(), destination, cancel,
-                                           std::move(progress));
+    auto& active = transport ? *transport : transport_;
+    auto res = active.download_to_file(url, token(), destination, cancel,
+                                       std::move(progress));
     if (!res) return Result<uint64_t>::fail(res.error);
     return Result<uint64_t>::ok(res.value->bytes_written);
 }

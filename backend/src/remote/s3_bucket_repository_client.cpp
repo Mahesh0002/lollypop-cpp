@@ -161,12 +161,20 @@ Result<uint64_t> S3BucketRepositoryClient::download_catalogue(
 Result<uint64_t> S3BucketRepositoryClient::download_file(
     const RepositoryFileRef& ref, const std::string& destination,
     const CancellationToken& cancel, std::function<void(uint64_t, uint64_t)> progress) {
+    return download_file_with_transport(ref, destination, cancel,
+                                        std::move(progress), nullptr);
+}
+Result<uint64_t> S3BucketRepositoryClient::download_file_with_transport(
+    const RepositoryFileRef& ref, const std::string& destination,
+    const CancellationToken& cancel, std::function<void(uint64_t, uint64_t)> progress,
+    RemoteMediaTransport* transport) {
     auto resolved = presign(ref.path);
     if (!resolved)
         return Result<uint64_t>::fail(RemoteErrorCode::AuthRequired,
                                       "bucket credentials missing");
-    auto res = transport_.download_to_file(resolved->url, std::nullopt, destination, cancel,
-                                           std::move(progress));
+    auto& active = transport ? *transport : transport_;
+    auto res = active.download_to_file(resolved->url, std::nullopt, destination, cancel,
+                                       std::move(progress));
     if (!res) return Result<uint64_t>::fail(res.error);
     return Result<uint64_t>::ok(res.value->bytes_written);
 }

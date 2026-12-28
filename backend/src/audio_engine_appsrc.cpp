@@ -63,7 +63,9 @@ void AudioEngine::Impl::push_cached_chunk() {
                 current = cloud_source.get() == source.get() &&
                           cloud_position_ == offset;
             }
-            if (current) g_signal_emit_by_name(appsrc, "end-of-stream", nullptr);
+            if (current) {
+                gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
+            }
         } else {
             // Transient read failure: back off to avoid a tight busy loop.
             g_usleep(10000); // 10ms
@@ -96,7 +98,7 @@ void AudioEngine::Impl::push_cached_chunk() {
         }
         // Chunk prefetching is owned by the controller's 3-song cache window.
         if (current && result.eof) {
-            g_signal_emit_by_name(appsrc, "end-of-stream", nullptr);
+            gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
         }
     } else if (ret == GST_FLOW_EOS || ret == GST_FLOW_FLUSHING) {
         // Pipeline is done/flushing.

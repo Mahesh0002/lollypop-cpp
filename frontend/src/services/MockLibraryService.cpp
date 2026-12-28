@@ -141,6 +141,16 @@ std::vector<Track> MockLibraryService::get_tracks_by_ids(
     return {};
 }
 
+TrackPage MockLibraryService::get_track_page(
+    const std::string& /*sort_column*/,
+    bool /*ascending*/,
+    const std::string& /*genre_filter*/,
+    const std::string& /*last_sort_value*/,
+    const std::string& /*last_id*/,
+    int /*page_size*/) {
+    return TrackPage{};
+}
+
 std::string MockLibraryService::get_artwork_path_for_track(
     const std::string& /*track_id*/) {
     return "";

@@ -37,6 +37,15 @@ public:
     ~RemoteMediaTransport();
     void set_host_allowlist(std::vector<std::string> hosts) { allowlist_ = std::move(hosts); }
     const std::vector<std::string>& host_allowlist() const { return allowlist_; }
+
+    // Per-transfer timeouts (seconds). Applied to all transfers on this
+    // transport. Defaults: 30s connect, 1024 B/s low-speed over 30s.
+    void set_timeouts(long connect_timeout_seconds,
+                      long low_speed_limit_bps,
+                      long low_speed_time_seconds);
+    long connect_timeout() const { return connect_timeout_; }
+    long low_speed_limit() const { return low_speed_limit_; }
+    long low_speed_time() const { return low_speed_time_; }
     // Resolve with manual redirects. token (if any) is sent only to the
     // initial host and dropped after a redirect. Writes nothing.
     Result<HttpResult> resolve_url(const std::string& initial_url,
@@ -62,6 +71,9 @@ public:
                                          const CancellationToken& cancel);
 private:
     std::vector<std::string> allowlist_;
+    long connect_timeout_ = 30;
+    long low_speed_limit_ = 1024;
+    long low_speed_time_ = 30;
     std::unique_ptr<RemoteMediaTransportShareState> share_;
 };
 }  // namespace lollypop

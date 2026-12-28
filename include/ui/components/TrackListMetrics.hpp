@@ -20,6 +20,7 @@ constexpr int kPageSize = kVisibleRows;
 constexpr int kRowHeight = 53;
 constexpr int kRowVerticalGap = 4;
 constexpr int kArtworkSize = 44;  // centered with a ~4px optical inset
+constexpr int kNumberWidth = 34;  // leading track-number slot
 constexpr int kArtworkCornerRadius = 8;
 constexpr int kEqualizerSize = 17;
 

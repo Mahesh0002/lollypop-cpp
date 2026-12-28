@@ -13,6 +13,7 @@
 #include "remote/remote_track_resolver.hpp"
 #include "manager.hpp"
 namespace lollypop {
+class RemoteArtworkPrefetcher;
 // [NEW] Facade for the remote subsystem (spec 4). Owned by BackendController.
 // All network work runs on caller-provided worker threads; this class never
 // touches GTK.
@@ -50,7 +51,8 @@ public:
     Result<std::string> download_to_cache(const std::string& sha256,
                                           const CancellationToken& cancel,
                                           std::function<void(uint64_t, uint64_t)> progress = {});
-    std::optional<Track> remote_track_to_track(const RemoteTrackInfo& info) const;
+    std::optional<Track> remote_track_to_track(const RemoteTrackInfo& info,
+                                               const RemoteFileInfo* file = nullptr) const;
     // Search the active remote snapshot. Returned tracks carry encoded
     // "remote:<id>" ids so existing UI play paths work unchanged. Remote
     // artwork is prefetched here so the UI shows cover art immediately while
@@ -58,18 +60,58 @@ public:
     // Cancellation token is optional (default-constructed = no cancellation).
     std::vector<Track> search_tracks(const std::string& query,
                                      const CancellationToken& cancel = {});
+    // Pagination-aware search returning at most `limit` tracks starting at
+    // `offset`. Defaults to one page of 50 rows so the UI never builds
+    // hundreds of rows at once.
+    std::vector<Track> search_tracks(const std::string& query,
+                                     int limit = 50,
+                                     int offset = 0,
+                                     const CancellationToken& cancel = {});
     // When prefetch_art is false, only artwork already present in the local
     // media cache is attached (no network requests); used for fast catalogue
     // browsing of the full cloud library.
     // Cancellation token is optional (default-constructed = no cancellation).
     std::vector<Track> get_all_remote_tracks(int limit = 1000,
                                              bool prefetch_art = true,
-                                             const CancellationToken& cancel = {});
+                                             const CancellationToken& cancel = {},
+                                             int offset = 0);
+    // Recently played tracks from the cloud library (listening history),
+    // most recent first. Tracks carry "remote:<id>" ids.
+    std::vector<Track> get_recently_played_remote_tracks(
+        int limit = 50, int offset = 0, bool prefetch_art = false,
+        const CancellationToken& cancel = {});
+    // Cloud albums grouped from the active catalogue snapshot.
+    std::vector<Album> get_remote_album_page(
+        int limit, int offset, const CancellationToken& cancel = {});
+    // Cloud albums represented by recently played remote tracks, most recent
+    // album first.
+    std::vector<Album> get_recently_played_remote_album_page(
+        int limit, int offset, const CancellationToken& cancel = {});
+    // Cloud artists grouped from the active catalogue snapshot.
+    std::vector<Artist> get_remote_artist_page(
+        int limit, int offset, const CancellationToken& cancel = {});
+    // Genre cards derived from remote track genre metadata. Returned Album
+    // objects carry "genre:<name>" ids, song/album counts in artist, cached
+    // artwork when available, and every remote track id in that genre.
+    std::vector<Album> get_remote_genre_page(
+        int limit, int offset, const CancellationToken& cancel = {});
+    // Remote tracks matching one genre exactly, page-by-page.
+    std::vector<Track> get_remote_tracks_by_genre(
+        const std::string& genre, int limit = 50, int offset = 0,
+        bool prefetch_art = false, const CancellationToken& cancel = {});
     // Prefetch and cache a remote track's artwork object (keyed by artwork
     // sha256). Returns the local cached artwork path, or empty when
     // unavailable. Public so playback initiation can also warm the cache.
+    // Non-blocking: a cache miss enqueues an async fetch and returns empty;
+    // the result is delivered via on_artwork_ready_callback.
     std::string prefetch_artwork(const RemoteTrackInfo& info,
                                  const CancellationToken& cancel);
+
+    // Set a callback fired (on a worker thread) when artwork becomes
+    // available. The caller must dispatch to GTK if it touches the UI.
+    void set_artwork_ready_callback(
+        std::function<void(std::string artwork_sha256,
+                           std::string cached_path)> cb);
     // Local/remote association (spec 6.6/6.7). Creates an association only
     // on an unambiguous FLAC audio-MD5 match with compatible properties.
     Result<StorageManager::TrackAssociation> associate_local_file(
@@ -88,6 +130,17 @@ private:
     std::unique_ptr<RemoteMediaCache> cache_;
     std::unique_ptr<RemoteTrackResolver> resolver_;
     mutable std::mutex download_mutex_;
+    // Bounded async artwork warmer (2 workers, priority-ordered). Owns its own
+    // short-timeout transport so artwork fetches cannot stall playback.
+    std::unique_ptr<RemoteArtworkPrefetcher> artwork_prefetcher_;
+    std::unique_ptr<RemoteMediaTransport> artwork_transport_;
+    mutable std::mutex artwork_callback_mutex_;
+    std::function<void(std::string artwork_sha256, std::string cached_path)>
+        on_artwork_ready_;
     void bootstrap_memory_credentials();
+    Track make_remote_track(const RemoteTrackInfo& info, bool prefetch_art,
+                            const CancellationToken& cancel,
+                            const RemoteFileInfo* file = nullptr,
+                            int* prefetch_budget = nullptr);
 };
 }  // namespace lollypop

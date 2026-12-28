@@ -41,6 +41,7 @@ public:
     std::vector<Track> get_all_tracks();
     std::vector<Track> get_recently_added(int limit);
     std::vector<Track> get_recently_played(int limit);
+    std::vector<Track> get_recently_played_page(int limit, int offset);
     std::vector<Track> get_liked_tracks();
     std::vector<Track> search_tracks(const std::string& query);
     std::vector<Track> search_tracks_fts(const std::string& query);
@@ -70,6 +71,9 @@ public:
     };
     std::vector<ListeningHistoryEntry> get_recent_listening_history(
         int limit = 50) const;
+    // Distinct remote ("remote:<id>") track ids ordered by most recent play.
+    std::vector<std::string> get_recently_played_remote_track_ids(
+        int limit = 50, int offset = 0) const;
     bool record_listening_history(const ListeningHistoryEntry& entry);
 
     bool insert_tracks_batch(const std::vector<Track>& tracks);
@@ -78,6 +82,7 @@ public:
 
     // Album operations
     std::vector<Album> get_all_albums();
+    std::vector<Album> get_album_page(int limit, int offset, bool recently_played);
     std::vector<Album> get_albums_by_artist(const std::string& artist_id);
     Album get_album(const std::string& album_id);
     std::vector<Album> get_favourite_albums();
@@ -239,6 +244,17 @@ public:
                                              const std::string& last_sort_value = "",
                                              const std::string& last_id = "",
                                              const std::string& genre_filter = "");
+
+    // Keyset pagination result: a page of tracks plus the cursor needed to
+    // fetch the next page. next_sort_value / next_id are empty when there
+    // are no more pages. Uses lollypop::TrackPage from types.hpp.
+    TrackPage get_track_page(
+        int page_size,
+        const std::string& sort_key = "date_added",
+        bool descending = false,
+        const std::string& last_sort_value = "",
+        const std::string& last_id = "",
+        const std::string& genre_filter = "");
 
 private:
     struct Impl;

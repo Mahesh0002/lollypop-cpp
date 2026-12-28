@@ -21,7 +21,7 @@ namespace lollypop {
 struct StorageManager::Impl {
     sqlite3* db = nullptr;
     std::string db_path;
-    int schema_version = 9;
+    int schema_version = 10;
 
     std::mutex ro_mutex;
     std::vector<sqlite3*> read_only_connections;

@@ -33,6 +33,7 @@ bool RemoteMediaCache::initialize() {
     std::error_code ec;
     std::filesystem::create_directories(root_ / "audio", ec);
     std::filesystem::create_directories(root_ / "tmp", ec);
+    std::filesystem::create_directories(root_ / "artwork", ec);
     if (ec) return false;
     std::string dbpath = (root_ / "cache.sqlite").string();
     if (sqlite3_open(dbpath.c_str(), &db_) != SQLITE_OK) {
@@ -43,14 +44,16 @@ bool RemoteMediaCache::initialize() {
     const char* schema =
         "CREATE TABLE IF NOT EXISTS entries (sha256 TEXT PRIMARY KEY, size INTEGER NOT NULL,"
         " path TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL,"
-        " expires_at INTEGER NOT NULL DEFAULT 0);"
+        " expires_at INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'audio');"
         "CREATE TABLE IF NOT EXISTS pins (sha256 TEXT NOT NULL, reason TEXT NOT NULL, owner TEXT NOT NULL,"
         " PRIMARY KEY (sha256, reason, owner));";
     if (sqlite3_exec(db_, schema, nullptr, nullptr, nullptr) != SQLITE_OK) {
         sqlite3_close(db_); db_ = nullptr;
         return false;
     }
-    return migrate_ttl_columns_locked();
+    if (!migrate_ttl_columns_locked()) return false;
+    if (!migrate_kind_column_locked()) return false;
+    return true;
 }
 void RemoteMediaCache::shutdown() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -75,7 +78,24 @@ bool RemoteMediaCache::migrate_ttl_columns_locked() {
     sqlite3_finalize(stmt);
     return true;
 }
+
+bool RemoteMediaCache::migrate_kind_column_locked() {
+    // Add kind column to existing entries tables that lack it.
+    if (!db_) return false;
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(db_, "SELECT kind FROM entries LIMIT 1;",
+                           -1, &stmt, nullptr) != SQLITE_OK) {
+        // Column missing; add it with default 'audio'.
+        const char* alter =
+            "ALTER TABLE entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'audio';";
+        return sqlite3_exec(db_, alter, nullptr, nullptr, nullptr) == SQLITE_OK;
+    }
+    sqlite3_finalize(stmt);
+    return true;
+}
+
 void RemoteMediaCache::set_cache_limit(uint64_t bytes) { limit_.store(bytes); }
+void RemoteMediaCache::set_artwork_limit(uint64_t bytes) { artwork_limit_.store(bytes); }
 uint64_t RemoteMediaCache::usage_locked() const {
     if (!db_) return 0;
     sqlite3_stmt* stmt;
@@ -90,6 +110,24 @@ uint64_t RemoteMediaCache::usage_locked() const {
     sqlite3_finalize(stmt);
     return total;
 }
+uint64_t RemoteMediaCache::usage_locked(Kind kind) const {
+    if (!db_) return 0;
+    sqlite3_stmt* stmt;
+    int64_t now = now_s();
+    const char* kind_sql = (kind == Kind::Artwork) ? "artwork" : "audio";
+    if (sqlite3_prepare_v2(db_,
+                           "SELECT COALESCE(SUM(size),0) FROM entries "
+                           "WHERE state='complete' AND kind=? "
+                           "AND (expires_at = 0 OR expires_at > ?);",
+                           -1, &stmt, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_text(stmt, 1, kind_sql, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 2, now);
+    uint64_t total = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW) total = static_cast<uint64_t>(sqlite3_column_int64(stmt, 0));
+    sqlite3_finalize(stmt);
+    return total;
+}
+
 uint64_t RemoteMediaCache::get_cache_usage() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return usage_locked();
@@ -99,6 +137,20 @@ std::filesystem::path RemoteMediaCache::temp_path_for(const std::string& token) 
 }
 std::filesystem::path RemoteMediaCache::final_path_for(const std::string& sha256) const {
     return root_ / "audio" / (lower_str(sha256) + ".flac");
+}
+
+std::filesystem::path RemoteMediaCache::artwork_path_for(const std::string& sha256,
+                                                          const std::string& ext) const {
+    // Validate sha256: 64 hex chars.
+    if (sha256.size() != 64) return std::filesystem::path{};
+    for (char c : sha256) {
+        bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!ok) return std::filesystem::path{};
+    }
+    // Allowlist safe image extensions.
+    if (ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp")
+        return std::filesystem::path{};
+    return root_ / "artwork" / (lower_str(sha256) + ext);
 }
 uint64_t RemoteMediaCache::get_cached_size(const std::string& sha256) const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -197,7 +249,9 @@ bool RemoteMediaCache::is_pinned(const std::string& sha256) const {
 Result<std::string> RemoteMediaCache::admit_file(const std::string& temp_path,
                                                  const std::string& expected_sha256,
                                                  uint64_t expected_size,
-                                                 int64_t ttl_seconds) {
+                                                 int64_t ttl_seconds,
+                                                 Kind kind,
+                                                 const std::string& ext) {
     if (!valid_sha256(expected_sha256))
         return Result<std::string>::fail(RemoteErrorCode::CorruptMedia, "invalid sha256");
     std::string sha = lower_str(expected_sha256);
@@ -215,7 +269,13 @@ Result<std::string> RemoteMediaCache::admit_file(const std::string& temp_path,
         std::filesystem::remove(temp, ec);
         return Result<std::string>::fail(RemoteErrorCode::CorruptMedia, "sha256 mismatch");
     }
-    auto dest = final_path_for(sha);
+    // Pick the kind-specific destination. Artwork lives under artwork/<sha>.<ext>;
+    // audio under audio/<sha>.flac. The artwork extension comes from Content-Type/
+    // magic-byte detection (allowlisted by artwork_path_for()).
+    auto dest = (kind == Kind::Artwork) ? artwork_path_for(sha, ext.empty() ? ".jpg" : ext)
+                                        : final_path_for(sha);
+    if (dest.empty())
+        return Result<std::string>::fail(RemoteErrorCode::CorruptMedia, "invalid artwork path");
     // fsync temp before the atomic rename so the index never points at lost data.
     int fd = ::open(temp_path.c_str(), O_RDONLY);
     if (fd >= 0) { ::fsync(fd); ::close(fd); }
@@ -229,12 +289,13 @@ Result<std::string> RemoteMediaCache::admit_file(const std::string& temp_path,
     int64_t now = now_s();
     int64_t effective_ttl = ttl_seconds >= 0 ? ttl_seconds : ttl_seconds_.load();
     int64_t expires_at = effective_ttl > 0 ? now + effective_ttl : 0;
+    const char* kind_sql = (kind == Kind::Artwork) ? "artwork" : "audio";
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!db_) return Result<std::string>::fail(RemoteErrorCode::Internal, "cache closed");
         sqlite3_stmt* stmt;
-        const char* sql = "INSERT OR REPLACE INTO entries(sha256,size,path,state,created_at,last_used_at,expires_at)"
-                          " VALUES(?,?,?,?,?,?,?);";
+        const char* sql = "INSERT OR REPLACE INTO entries(sha256,size,path,state,created_at,last_used_at,expires_at,kind)"
+                          " VALUES(?,?,?,?,?,?,?,?);";
         if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
             return Result<std::string>::fail(RemoteErrorCode::Internal, "cache index failed");
         sqlite3_bind_text(stmt, 1, sha.c_str(), -1, SQLITE_TRANSIENT);
@@ -244,12 +305,13 @@ Result<std::string> RemoteMediaCache::admit_file(const std::string& temp_path,
         sqlite3_bind_int64(stmt, 5, now);
         sqlite3_bind_int64(stmt, 6, now);
         sqlite3_bind_int64(stmt, 7, expires_at);
+        sqlite3_bind_text(stmt, 8, kind_sql, -1, SQLITE_TRANSIENT);
         int rc = sqlite3_step(stmt);
         sqlite3_finalize(stmt);
         if (rc != SQLITE_DONE)
             return Result<std::string>::fail(RemoteErrorCode::Internal, "cache index failed");
     }
-    evict();
+    evict(kind);
     return Result<std::string>::ok(dest.string());
 }
 EvictResult RemoteMediaCache::evict() {
@@ -258,14 +320,33 @@ EvictResult RemoteMediaCache::evict() {
     if (!db_) return result;
     // 1. Evict TTL-expired entries first (spec 7.8).
     result = evict_expired_locked();
-    // 2. Then evict LRU until within the size limit.
-    while (usage_locked() > limit_.load()) {
+    // 2. Then evict LRU per kind, so audio can never starve artwork and vice
+    // versa. Each kind is bounded by its own limit.
+    evict_kind_locked(Kind::Audio, result);
+    evict_kind_locked(Kind::Artwork, result);
+    return result;
+}
+
+EvictResult RemoteMediaCache::evict(Kind kind) {
+    EvictResult result;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_) return result;
+    result = evict_expired_locked();
+    evict_kind_locked(kind, result);
+    return result;
+}
+
+void RemoteMediaCache::evict_kind_locked(Kind kind, EvictResult& result) {
+    const char* kind_sql = (kind == Kind::Artwork) ? "artwork" : "audio";
+    uint64_t kind_limit = (kind == Kind::Artwork) ? artwork_limit_.load() : limit_.load();
+    while (usage_locked(kind) > kind_limit) {
         const char* sql =
             "SELECT e.sha256, e.size, e.path FROM entries e WHERE e.state='complete' "
-            "AND e.sha256 NOT IN (SELECT sha256 FROM pins) "
+            "AND e.kind=? AND e.sha256 NOT IN (SELECT sha256 FROM pins) "
             "ORDER BY e.last_used_at ASC LIMIT 1;";
         sqlite3_stmt* stmt;
         if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) break;
+        sqlite3_bind_text(stmt, 1, kind_sql, -1, SQLITE_TRANSIENT);
         std::string sha, path;
         uint64_t size = 0;
         bool found = false;
@@ -292,7 +373,6 @@ EvictResult RemoteMediaCache::evict() {
         result.freed_bytes += size;
         result.entries_removed++;
     }
-    return result;
 }
 
 EvictResult RemoteMediaCache::evict_expired() {
@@ -304,7 +384,30 @@ EvictResult RemoteMediaCache::evict_expired_locked() {
     EvictResult result;
     if (!db_) return result;
     int64_t now = now_s();
-    // Delete all expired complete entries (expires_at > 0 and now >= expires_at).
+    // Collect expired entries so we can remove their files after deleting rows.
+    struct ExpiredEntry {
+        std::string path;
+        uint64_t size = 0;
+    };
+    std::vector<ExpiredEntry> expired;
+    {
+        const char* sel_sql =
+            "SELECT path, size FROM entries WHERE state='complete' AND expires_at > 0 AND expires_at <= ?;";
+        sqlite3_stmt* sel;
+        if (sqlite3_prepare_v2(db_, sel_sql, -1, &sel, nullptr) != SQLITE_OK)
+            return result;
+        sqlite3_bind_int64(sel, 1, now);
+        while (sqlite3_step(sel) == SQLITE_ROW) {
+            ExpiredEntry e;
+            if (const unsigned char* p = sqlite3_column_text(sel, 0))
+                e.path = reinterpret_cast<const char*>(p);
+            e.size = static_cast<uint64_t>(sqlite3_column_int64(sel, 1));
+            expired.push_back(std::move(e));
+        }
+        sqlite3_finalize(sel);
+    }
+    result.entries_removed = static_cast<int>(expired.size());
+
     const char* del_sql =
         "DELETE FROM entries WHERE state='complete' AND expires_at > 0 AND expires_at <= ?;";
     sqlite3_stmt* del;
@@ -314,12 +417,14 @@ EvictResult RemoteMediaCache::evict_expired_locked() {
         sqlite3_finalize(del);
         return result;
     }
-    result.entries_removed = sqlite3_changes(db_);
     sqlite3_finalize(del);
 
-    // Remove orphaned files for the deleted entries is handled lazily; to keep
-    // freed_bytes accounting simple we re-query remaining usage below.
-    result.freed_bytes = 0;  // freed bytes accounted by usage_delta if tracked
+    // Remove the now-orphaned files and account the freed bytes.
+    std::error_code ec;
+    for (auto& e : expired) {
+        std::filesystem::remove(e.path, ec);
+        result.freed_bytes += e.size;
+    }
     return result;
 }
 

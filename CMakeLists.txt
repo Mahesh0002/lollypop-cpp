@@ -43,6 +43,7 @@ pkg_check_modules(LIBADWAITA REQUIRED libadwaita-1)
 pkg_check_modules(SQLITE3 REQUIRED sqlite3)
 pkg_check_modules(GLIB REQUIRED glib-2.0 gio-2.0 gobject-2.0)
 pkg_check_modules(GIO REQUIRED gio-2.0)
+pkg_check_modules(SIGCPP REQUIRED sigc++-3.0)
 
 # Gettext for internationalization
 find_package(Gettext REQUIRED)
@@ -78,6 +79,7 @@ include_directories(
     ${GLIB_INCLUDE_DIRS}
     ${GIO_INCLUDE_DIRS}
     ${GSTREAMER_INCLUDE_DIRS}
+    ${SIGCPP_INCLUDE_DIRS}
 )
 
 # Link libraries

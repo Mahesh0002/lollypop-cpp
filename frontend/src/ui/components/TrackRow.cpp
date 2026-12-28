@@ -434,6 +434,7 @@ TrackRow::~TrackRow() {
 
 void TrackRow::bind_track(const Track& track, int track_number) {
     track_ = track;
+    artwork_sha256_ = track.artwork_sha256;
     display_track_number_ = track.track_number > 0 ? track.track_number : track_number;
     liked_ = track_.liked;
 
@@ -553,10 +554,18 @@ void TrackRow::bind_track(const Track& track, int track_number) {
     }
 }
 
+void TrackRow::refresh_artwork(const std::string& sha, const std::string& path) {
+    // Only refresh this row if the broadcast artwork belongs to it and we have
+    // a real path to show.
+    if (sha.empty() || path.empty() || sha != artwork_sha256_) return;
+    if (artwork_view_) artwork_view_->set_artwork_path(path);
+}
+
 void TrackRow::unbind_track() {
     track_ = Track{};
     display_track_number_ = 0;
     liked_ = false;
+    artwork_sha256_.clear();
 
     if (number_label_) {
         gtk_label_set_text(GTK_LABEL(number_label_.get()), "");
@@ -632,7 +641,8 @@ void TrackRow::setup_ui() {
         g_object_ref_sink(number_label_.get());
         gtk_widget_add_css_class(number_label_.get(), "track-row-number");
         gtk_label_set_xalign(GTK_LABEL(number_label_.get()), 0.5);
-        gtk_widget_set_size_request(number_label_.get(), 34, -1);
+        gtk_widget_set_size_request(number_label_.get(),
+                                    track_list_metrics::kNumberWidth, -1);
         gtk_widget_set_valign(number_label_.get(), GTK_ALIGN_CENTER);
         gtk_widget_set_visible(number_label_.get(), TRUE);
         gtk_box_append(GTK_BOX(box), number_label_.get());

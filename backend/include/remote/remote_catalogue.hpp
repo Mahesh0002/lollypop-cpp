@@ -4,7 +4,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <sqlite3.h>
 #include "remote/remote_error.hpp"
@@ -36,6 +38,34 @@ struct RemoteTrackInfo {
     int disc_no = 0;
     int year = 0;
     std::string artwork_sha256;
+};
+
+// Albums are derived from the catalogue's tracks grouped by (album, artist).
+struct RemoteAlbumInfo {
+    std::string title;
+    std::string artist;
+    std::string album_artist;
+    int year = 0;
+    std::string artwork_sha256;
+    std::vector<std::string> track_ids;  // remote track ids (without prefix)
+};
+
+// Artists are derived from the catalogue's tracks grouped by artist.
+struct RemoteArtistInfo {
+    std::string name;
+    std::string artwork_sha256;
+    std::vector<std::string> albums;
+};
+
+// Genres are derived from the catalogue's track genre metadata.
+struct RemoteGenreInfo {
+    std::string name;
+    size_t track_count = 0;
+    size_t album_count = 0;
+    std::string artwork_sha256;  // representative cover (first non-empty)
+    std::vector<std::string> artwork_candidates;  // for cache-aware cover pick
+    std::vector<std::string> track_ids;  // remote track ids (without prefix)
+    std::set<std::string> albums;        // temporary while grouping
 };
 // [NEW] Immutable snapshot. Owns the database file lifetime; readers open
 // their own read-only connections (spec 7.3). Deleting the last shared_ptr
@@ -86,9 +116,25 @@ public:
     // Queries (each opens its own reader connection).
     std::optional<RemoteTrackInfo> get_track(const std::string& remote_track_id) const;
     std::optional<RemoteFileInfo> get_file(const std::string& sha256) const;
+    // Batch lookup of many files over a single read-only connection (one
+    // WHERE sha256 IN (...) query). Returns only the rows that exist. Use this
+    // instead of N get_file() calls when hydrating a page of tracks.
+    std::unordered_map<std::string, RemoteFileInfo> get_files(
+        const std::vector<std::string>& shas) const;
+    // Batch lookup of tracks by remote id over a single read-only connection.
+    std::unordered_map<std::string, RemoteTrackInfo> get_tracks(
+        const std::vector<std::string>& ids) const;
     std::vector<RemoteTrackInfo> find_tracks_by_sha256(const std::string& sha256) const;
     std::vector<RemoteTrackInfo> search_tracks(const std::string& query) const;
-    std::vector<RemoteTrackInfo> get_all_tracks(int limit = 1000) const;
+    std::vector<RemoteTrackInfo> search_tracks(const std::string& query,
+                                               int limit, int offset) const;
+    std::vector<RemoteTrackInfo> get_all_tracks(int limit = 1000, int offset = 0) const;
+    std::vector<RemoteAlbumInfo> get_all_albums(int limit = 1000, int offset = 0) const;
+    std::vector<RemoteArtistInfo> get_all_artists(int limit = 1000, int offset = 0) const;
+    std::vector<RemoteGenreInfo> get_all_genres(int limit = 1000, int offset = 0) const;
+    std::vector<RemoteTrackInfo> get_tracks_by_genre(const std::string& genre,
+                                                     int limit = 1000,
+                                                     int offset = 0) const;
 private:
     std::filesystem::path storage_dir_;
     mutable std::mutex mutex_;

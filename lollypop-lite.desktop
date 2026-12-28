@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Lollypop Lite
+GenericName=Music Player
+Comment=Lightweight C++ music player
+Icon=audio-x-generic
+Exec=/home/mahesh/Projects/lollypop-cpp/build-release/lollypop-cpp-wrapper.sh %U
+Terminal=false
+Categories=AudioVideo;Audio;Player;GTK;
+Keywords=lollypop;lite;music;player;c++;
+StartupNotify=true
+MimeType=application/ogg;application/x-ogg;application/x-ogm-audio;application/aac;application/mp4;application/mpeg;application/mpegurl;application/vnd.rn-realaudio;application/vorbis;application/x-flac;application/x-mp3;application/x-mpeg;application/x-ms-wma;application/x-musepack;application/x-oggflac;application/x-pn-realaudio;application/x-speex;application/x-vorbis;application/x-vorbis+ogg;application/x-wav;x-content/audio-player;audio/aac;audio/m4a;audio/mp3;audio/ac3;audio/flac;application/xspf+xml;

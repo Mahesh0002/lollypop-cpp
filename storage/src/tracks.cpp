@@ -492,4 +492,19 @@ void StorageManager::update_last_played(const std::string& track_id) {
     sqlite3_finalize(stmt);
 }
 
+std::vector<Track> StorageManager::get_recently_played_page(int limit, int offset) {
+    std::vector<Track> tracks;
+    if (limit <= 0 || offset < 0) return tracks;
+    const std::string sql = std::string("SELECT ") + kTrackColumnsQualified +
+        " FROM tracks WHERE last_played > 0 ORDER BY last_played DESC, id LIMIT ? OFFSET ?;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(impl_->db, sql.c_str(), -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, limit);
+        sqlite3_bind_int(stmt, 2, offset);
+        while (sqlite3_step(stmt) == SQLITE_ROW) tracks.push_back(row_to_track(stmt));
+        sqlite3_finalize(stmt);
+    }
+    return tracks;
+}
+
 } // namespace lollypop

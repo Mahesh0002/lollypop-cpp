@@ -12,6 +12,7 @@
 
 #include <gtk/gtk.h>
 #include <adwaita.h>
+#include <sigc++/sigc++.h>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -30,6 +31,7 @@
 #include "ui/components/TrackRow.hpp"
 #include "ui/components/AppleAlbumTile.hpp"
 #include "ui/components/AppleArtistTile.hpp"
+#include "ui/components/ArtworkView.hpp"
 #include "ui/components/PlaylistItem.hpp"
 #include "ui/components/SyncedLyricsView.hpp"
 #include "ui/components/EmptyState.hpp"
@@ -41,6 +43,14 @@
 #include <gdk/gdk.h>
 
 namespace lollypop {
+
+// Serializes publishing an upload idle source ID with its cancellation and
+// the idle callback so a fast idle cannot race a dead source ID.
+struct UploadIdleState {
+    std::mutex mutex;
+    guint id = 0;
+    bool done = false;
+};
 
 class MainWindow;
 class BackendController;
@@ -173,6 +183,18 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> recent_queries_popover_;
     std::unique_ptr<GtkWidget, WidgetDeleter> recent_queries_btn_;        // History/clock icon button
     std::unique_ptr<GtkWidget, WidgetDeleter> filter_chips_box_;          // Local/Cloud/Genres chips
+    // Genre picker (adopted from SongsPage)
+    GtkWidget* genre_button_ = nullptr;
+    GtkWidget* genre_button_label_ = nullptr;
+    GtkWidget* genre_popover_ = nullptr;
+    GtkWidget* genre_search_ = nullptr;
+    GtkWidget* genre_list_ = nullptr;
+    GtkWidget* genre_clear_button_ = nullptr;
+    GtkWidget* genre_count_label_ = nullptr;
+    int genre_total_tracks_ = 0;
+    // Sort menu (adopted from AlbumsPage/ArtistsPage)
+    GtkWidget* sort_button_ = nullptr;
+    GSimpleActionGroup* sort_action_group_ = nullptr;
     std::unique_ptr<GtkWidget, WidgetDeleter> scope_pills_box_;           // All/Songs/Albums/Artists
     bool updating_pills_ = false;  // guard against re-entrant toggled signals while bulk-setting state
     std::unique_ptr<GtkWidget, WidgetDeleter> progress_wave_container_;
@@ -185,18 +207,22 @@ private:
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_desc_;
     std::unique_ptr<GtkWidget, WidgetDeleter> empty_actions_box_;  // action buttons for empty states
     std::unique_ptr<GtkWidget, WidgetDeleter> top_hero_widget_;
+    std::unique_ptr<ArtworkView> hero_artwork_view_owner_;
     std::unique_ptr<GtkWidget, WidgetDeleter> browse_page_;
     GtkWidget* browse_tracks_ = nullptr;
     GtkWidget* browse_all_music_tracks_ = nullptr;
+    GtkWidget* browse_tracks_header_ = nullptr;
+    GtkWidget* browse_all_music_header_ = nullptr;
     GtkWidget* browse_recent_albums_ = nullptr;
     GtkWidget* browse_albums_ = nullptr;
+    GtkWidget* browse_genres_ = nullptr;
     GtkWidget* browse_artists_ = nullptr;
     GtkWidget* browse_message_ = nullptr;
     GtkWidget* browse_back_btn_ = nullptr;  // "← Back" from browse sub-page to Landing (#26)
     std::vector<std::unique_ptr<TrackRow>> browse_rows_;
     std::vector<std::unique_ptr<AppleAlbumTile>> browse_tiles_;
     std::vector<std::unique_ptr<AppleArtistTile>> browse_artist_tiles_;
-    enum class BrowseMode { Landing, RecentTracks, RecentAlbums, Albums, Artists, AllMusic, AlbumTracks };
+    enum class BrowseMode { Landing, RecentTracks, RecentAlbums, Albums, Genres, Artists, AllMusic, AlbumTracks };
     BrowseMode browse_mode_ = BrowseMode::Landing;
     BrowseMode browse_return_mode_ = BrowseMode::Landing;  // sub-page to return to from album view
     bool browse_loading_ = false;
@@ -211,8 +237,9 @@ private:
     size_t browse_pending_index_ = 0;
     BrowseMode browse_pending_mode_ = BrowseMode::Landing;
 
-    // Inline "view this album's tracks" view (stays on search page)
+    // Inline "view this album's / genre's tracks" view (stays on search page)
     std::optional<Album> viewing_album_;
+    std::optional<std::vector<Track>> viewing_tracks_;
     std::unique_ptr<GtkWidget, WidgetDeleter> album_tracks_page_;  // stack page holding header + track list
     GtkWidget* album_tracks_list_ = nullptr;   // GtkListBox of TrackRow
     GtkWidget* album_tracks_back_btn_ = nullptr;  // Back button in the header
@@ -271,6 +298,7 @@ private:
     std::mutex cloud_worker_mutex_;
     std::thread cloud_worker_;
     std::atomic<uint64_t> cloud_job_{0};
+    std::shared_ptr<std::atomic<bool>> cloud_cancel_flag_;
     bool cloud_browse_mode_ = false;
 
     // Upload dialog widgets
@@ -286,11 +314,13 @@ private:
     std::string pending_upload_query_;
     bool pending_upload_album_ = false;
     std::atomic<uint64_t> upload_job_generation_{0};
-    guint upload_idle_source_id_ = 0;
+    std::shared_ptr<UploadIdleState> upload_idle_state_ =
+        std::make_shared<UploadIdleState>();
 
     // Sectioned result data (populated by apply_sectioned_results).
     std::vector<Track> top_results_;   // first N most-relevant tracks
-    std::vector<Track> songs_;         // all tracks
+    std::vector<Track> all_tracks_;    // unfiltered master result set
+    std::vector<Track> songs_;         // currently displayed tracks
     std::vector<Album> albums_;        // unique albums
     std::vector<Artist> artists_;      // unique artists
     std::vector<Playlist> playlists_;  // matched playlists
@@ -298,11 +328,14 @@ private:
     SearchScope scope_ = SearchScope::All;
     std::vector<std::string> result_track_ids_;
     Track hero_track_;                 // Track for top result hero
+    ArtworkView* hero_artwork_view_ = nullptr;  // owned by the widget hierarchy
+    std::string hero_artwork_sha256_;           // to match artwork_ready broadcasts
 
     // Plain C++ object: GWeakRef must not be used on `this`. Main-thread
     // callbacks test the token before touching the page.
-    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     guint idle_source_id_ = 0;
+    sigc::connection artwork_ready_connection_;
 
     // Methods
     void setup_ui();
@@ -313,8 +346,13 @@ private:
     static gboolean browse_create_rows_chunk(gpointer data);
     void cancel_browse_chunking();
     void show_browse_mode(BrowseMode mode);
+    GtkWidget* build_track_columns_header(const TrackRowOptions& options);
+    GtkWidget* create_browse_track_header();
+    void update_sort_indicators(GtkWidget* header);
     // Inline album-tracks view: show an album's tracks without leaving search page
     void show_album_tracks(const Album& album);
+    // Inline genre-tracks view: list every remote song in a genre card
+    void show_genre_tracks(const std::string& genre);
     void go_back_to_search_results();
     void setup_album_tracks_page();
     void render_album_tracks(const Album& album);
@@ -373,15 +411,33 @@ private:
 
     // TrackRow with Full Columns
     void populate_track_rows(SearchSectionType type, const std::vector<Track>& tracks);
+    std::vector<Track> filtered_and_sorted_tracks() const;
     TrackRowOptions make_track_row_options() const;
     void setup_track_columns_header(SearchSectionType type);
     void on_track_column_sort(const char* field);
     void on_track_column_visibility_changed(const char* column, bool visible);
     void on_track_column_resize(TrackColumnRole left, TrackColumnRole right, int delta);
+    static void on_track_column_sort_clicked(GtkButton* button, gpointer user_data);
 
     // Genre Filter
     void setup_genre_filter_popover(SearchSectionType type);
     void rebuild_genre_filter(SearchSectionType type);
+    void refresh_genre_rows();
+    void apply_genre_search();
+    GtkWidget* make_genre_row(const std::string& value, const std::string& label,
+                              int count);
+    void set_genre_filter(const std::string& genre);
+    void update_filter_controls();
+    static void on_genre_row_clicked(GtkButton* button, gpointer user_data);
+    static void on_genre_search_changed(GtkSearchEntry* entry, gpointer user_data);
+    static void on_genre_popover_shown(GtkWidget* widget, gpointer user_data);
+    static void on_genre_clear_clicked(GtkButton* button, gpointer user_data);
+
+    // Sort menu
+    void setup_sort_menu();
+    void update_sort_action_states();
+    void set_sort_column(const std::string& column, bool ascending);
+    static void on_sort_action(GSimpleAction* action, GVariant*, gpointer user_data);
 
     // Playlists
     void populate_playlist_items(SearchSectionType type, const std::vector<Playlist>& playlists);
@@ -411,6 +467,7 @@ private:
 
     // Results Processing (enhanced)
     void apply_sectioned_results_enhanced(uint64_t generation, std::vector<Track>&& tracks);
+    void populate_result_cache(const std::vector<Track>& tracks);
     std::vector<Album> extract_albums_from_tracks(const std::vector<Track>& tracks);
     std::vector<Artist> extract_artists_from_tracks(const std::vector<Track>& tracks);
     std::vector<Playlist> extract_playlists_from_tracks(const std::vector<Track>& tracks);
@@ -449,6 +506,10 @@ private:
     void on_genre_clicked(const Album& genre);
     void on_track_played_shuffled(const Track& track);
 
+    // Called by the controller on the GTK main thread when remote artwork
+    // becomes available; refreshes any stale rows for that artwork sha256.
+    void on_artwork_ready(const std::string& sha, const std::string& path);
+
     // Upload to Cloud
     void on_upload_clicked();
     void on_upload_download();
@@ -457,7 +518,7 @@ private:
     void on_upload_response(int response_id);
     void run_upload_command(const std::vector<std::string>& args,
                             std::string& out, std::string& err, int& exit_code);
-    void run_upload_command_popen(
+    static void run_upload_command_popen(
         const std::vector<std::string>& args,
         std::string& out, std::string& err, int& exit_code,
         const std::function<void(const std::string&)>& on_output = {});
@@ -470,6 +531,9 @@ private:
     void show_empty_state(const std::string& message);
     void show_cloud_empty_state(const std::string& message);
     void add_empty_action(const char* label, std::function<void()> cb);
+
+    // Single empty-state presentation (adopted from AlbumsPage EmptyState pattern).
+    void present_empty_state(const std::string& title, const std::string& message);
     void apply_cloud_library_results(uint64_t generation, std::vector<Track>&& tracks);
     void apply_sectioned_results(uint64_t generation, std::vector<Track>&& tracks);  // Legacy
     void rebuild_list();  // Legacy

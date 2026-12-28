@@ -31,6 +31,34 @@ TEST_F(StorageTest, CreateSchema) {
     EXPECT_EQ(storage->get_artist_count(), 0);
 }
 
+TEST_F(StorageTest, BrowsePagesAreBoundedAndRecentAlbumsAreDistinct) {
+    for (int i = 0; i < 8; ++i) {
+        Track track;
+        track.id = "browse-" + std::to_string(i);
+        track.title = track.id;
+        track.artist = i == 7 ? "Other artist" : "Artist";
+        track.album = i < 3 ? "Shared album" : (i == 7 ? "Shared album" : "Album " + std::to_string(i));
+        track.file_path = "/music/" + track.id;
+        track.last_played = i == 6 ? 0 : 100 + i;
+        ASSERT_TRUE(storage->add_track(track));
+    }
+    auto tracks = storage->get_recently_played_page(2, 1);
+    ASSERT_EQ(tracks.size(), 2u);
+    EXPECT_EQ(tracks[0].id, "browse-5");
+    EXPECT_EQ(tracks[1].id, "browse-4");
+    auto recent = storage->get_album_page(10, 0, true);
+    ASSERT_EQ(recent.size(), 5u);
+    EXPECT_EQ(recent[0].artist, "Other artist");
+    EXPECT_EQ(recent.back().track_ids.size(), 3u);
+    auto first = storage->get_album_page(2, 0, false);
+    auto second = storage->get_album_page(2, 2, false);
+    ASSERT_EQ(first.size(), 2u);
+    ASSERT_EQ(second.size(), 2u);
+    EXPECT_NE(first.back().id, second.front().id);
+    EXPECT_TRUE(storage->get_album_page(0, 0, false).empty());
+    EXPECT_TRUE(storage->get_recently_played_page(2, -1).empty());
+}
+
 TEST_F(StorageTest, AddAndGetTrack) {
     Track track;
     track.id = "test-track-1";

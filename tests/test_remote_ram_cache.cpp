@@ -1,7 +1,7 @@
 /**
  * Lollypop C++ - Remote Media RAM Cache Tests
- * Tests the bounded 200 MiB chunk cache: put/get, LRU eviction, per-content
- * eviction, and budget enforcement.
+ * Tests the bounded 192 MiB chunk cache: put/get, priority-window eviction,
+ * LRU eviction, per-content eviction, and budget enforcement.
  */
 
 #include <gtest/gtest.h>
@@ -112,9 +112,83 @@ TEST_F(RamCacheTest, StatsAreMonotonic) {
     EXPECT_GE(s2.chunks_cached, s1.chunks_cached);
 }
 
-TEST_F(RamCacheTest, DefaultLimitIs64MiB) {
+TEST_F(RamCacheTest, DefaultLimitIs192MiB) {
     RemoteMediaRamCache default_cache;
-    EXPECT_EQ(default_cache.limit_bytes(), 64ULL * 1024 * 1024);
+    EXPECT_EQ(default_cache.limit_bytes(), 192ULL * 1024 * 1024);
+}
+
+TEST_F(RamCacheTest, PriorityWindowEvictsOutsideWindowImmediately) {
+    cache.put("current", 0, make_chunk(0x01, 100));
+    cache.put("next", 0, make_chunk(0x02, 100));
+    cache.put("next-next", 0, make_chunk(0x03, 100));
+
+    cache.set_priority_window({"next", "next-next"});
+
+    EXPECT_FALSE(cache.get("current", 0).has_value());
+    EXPECT_TRUE(cache.get("next", 0).has_value());
+    EXPECT_TRUE(cache.get("next-next", 0).has_value());
+    EXPECT_LE(cache.stats().bytes_used, cache.stats().bytes_limit);
+}
+
+TEST_F(RamCacheTest, PriorityWindowRejectsOutOfWindowPuts) {
+    cache.set_priority_window({"current", "next", "next-next"});
+
+    EXPECT_TRUE(cache.put("current", 0, make_chunk(0x01, 100)));
+    EXPECT_TRUE(cache.put("next", 0, make_chunk(0x02, 100)));
+    EXPECT_TRUE(cache.put("next-next", 0, make_chunk(0x03, 100)));
+    EXPECT_FALSE(cache.put("previous", 0, make_chunk(0x04, 100)));
+    EXPECT_FALSE(cache.get("previous", 0).has_value());
+    EXPECT_EQ(cache.chunk_count(), 3u);
+}
+
+TEST_F(RamCacheTest, EmptyWindowClearsAllChunks) {
+    cache.put("current", 0, make_chunk(0x01, 100));
+    cache.put("next", 0, make_chunk(0x02, 100));
+
+    cache.set_priority_window({});
+
+    EXPECT_EQ(cache.chunk_count(), 0u);
+    EXPECT_EQ(cache.stats().bytes_used, 0u);
+}
+
+TEST_F(RamCacheTest, PriorityEvictionKeepsCurrentSongLongest) {
+    // 3 chunks of 300 + 64 overhead = 1092 bytes per chunk; budget fits 3.
+    RemoteMediaRamCache small{1000, 256};
+    small.set_priority_window({"current", "next", "next-next"});
+    // Add out-of-window chunk first; it must not consume the budget.
+    EXPECT_FALSE(small.put("previous", 0, make_chunk(0x00, 300)));
+
+    // Fill with next-next chunks first, then next, then current.
+    for (size_t i = 0; i < 4; ++i) {
+        small.put("next-next", i, make_chunk(0x30, 300));
+    }
+    for (size_t i = 0; i < 4; ++i) {
+        small.put("next", i, make_chunk(0x20, 300));
+    }
+    for (size_t i = 0; i < 4; ++i) {
+        small.put("current", i, make_chunk(0x10, 300));
+    }
+
+    // Current (rank 0) survives; lowest priority (next-next) loses chunks.
+    EXPECT_TRUE(small.get("current", 3).has_value());
+    EXPECT_FALSE(small.get("next-next", 0).has_value());
+    EXPECT_LE(small.stats().bytes_used, small.stats().bytes_limit);
+}
+
+TEST_F(RamCacheTest, OverwriteWithLargerChunkEvictsWithoutLivelock) {
+    RemoteMediaRamCache small{500, 256};
+    small.put("a", 0, make_chunk(0x01, 100));
+    small.put("b", 0, make_chunk(0x02, 100));
+    small.put("c", 0, make_chunk(0x03, 100));
+
+    // Growing an existing chunk to 400 + 64 bytes must evict others and
+    // keep the overwritten chunk itself intact (no self-eviction loop).
+    EXPECT_TRUE(small.put("b", 0, make_chunk(0x04, 400)));
+    auto got = small.get("b", 0);
+    ASSERT_TRUE(got.has_value());
+    EXPECT_EQ(got->data[0], 0x04);
+    EXPECT_EQ(got->data.size(), 400u);
+    EXPECT_LE(small.stats().bytes_used, small.stats().bytes_limit);
 }
 
 int main(int argc, char** argv) {

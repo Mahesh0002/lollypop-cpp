@@ -51,7 +51,8 @@ public:
                       uint64_t total_size, size_t chunk_size,
                       RemoteMediaRamCache* ram_cache,
                       RemoteMediaCache* disk_cache,
-                      RemoteMediaTransport* transport);
+                      RemoteMediaTransport* transport,
+                      bool start_prefetch_worker = true);
 
     ~CachedCloudSource();
 
