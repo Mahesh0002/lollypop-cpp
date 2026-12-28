@@ -55,6 +55,17 @@ set(FRONTEND_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/RemotePlayerPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SettingsPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.SearchQueryState.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.ScopeFilter.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.SectionWidgets.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.BrowseNavigator.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.SortColumns.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.ConfigPersistence.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.UploadJob.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.CloudLibrary.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.PlayerSelection.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.SongsViewState.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.TrackRowRegistry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SongsPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/theme/AccentColorManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/theme/ThemeManager.cpp
@@ -103,6 +114,17 @@ set(FRONTEND_HEADERS
     ${CMAKE_SOURCE_DIR}/include/ui/pages/LikedMusicPage.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/pages/PlaylistsPage.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/pages/SearchResultsPage.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.SearchQueryState.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.ScopeFilter.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.SectionWidgets.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.BrowseNavigator.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.SortColumns.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.ConfigPersistence.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.UploadJob.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.CloudLibrary.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.PlayerSelection.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.SongsViewState.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/pages/SearchResultsPage.TrackRowRegistry.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/pages/PlaylistDetailPage.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/pages/RemotePlayerPage.hpp
     ${CMAKE_SOURCE_DIR}/include/ui/pages/SettingsPage.hpp
