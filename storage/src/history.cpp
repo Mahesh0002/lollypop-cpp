@@ -195,4 +195,24 @@ StorageManager::get_recently_played_remote_track_ids(int limit,
     return ids;
 }
 
+std::unordered_map<std::string, int> StorageManager::get_remote_play_counts() const {
+    std::unordered_map<std::string, int> out;
+    const char* sql = R"(
+        SELECT track_id, COUNT(*)
+        FROM listening_history
+        WHERE track_id LIKE 'remote:%'
+        GROUP BY track_id;)";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char* text = sqlite3_column_text(stmt, 0);
+        if (text)
+            out.emplace(reinterpret_cast<const char*>(text),
+                        sqlite3_column_int(stmt, 1));
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
 } // namespace lollypop

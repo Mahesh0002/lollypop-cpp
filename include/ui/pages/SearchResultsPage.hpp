@@ -177,6 +177,9 @@ private:
     // UI Containers
     std::unique_ptr<GtkWidget, WidgetDeleter> widget_;                    // Root widget
     std::unique_ptr<GtkWidget, WidgetDeleter> sticky_header_;             // Pinned header overlay
+    std::unique_ptr<GtkWidget, WidgetDeleter> header_hover_revealer_;     // Hover-revealed tags
+    std::unique_ptr<GtkWidget, WidgetDeleter> header_hover_box_;          // Container for hover tags
+    bool header_hovered_ = false;
     std::unique_ptr<GtkWidget, WidgetDeleter> search_entry_;              // Hero search entry
     std::unique_ptr<GtkWidget, WidgetDeleter> search_spinner_;            // Search activity spinner
     std::unique_ptr<GtkWidget, WidgetDeleter> search_label_;              // "Search" title (collapses when searching)
@@ -236,6 +239,11 @@ private:
     std::vector<Track> browse_pending_tracks_;
     size_t browse_pending_index_ = 0;
     BrowseMode browse_pending_mode_ = BrowseMode::Landing;
+    std::vector<Track> all_music_tracks_;  // full sorted All Music catalogue
+    // AllMusic windowing: keep only visible rows mounted to avoid 10k-widget cost.
+    size_t all_music_window_start_ = 0;
+    size_t all_music_window_count_ = 0;
+    std::unordered_map<std::string, std::vector<TrackRow*>> browse_artwork_index_;
 
     // Inline "view this album's / genre's tracks" view (stays on search page)
     std::optional<Album> viewing_album_;
@@ -345,6 +353,10 @@ private:
     // G_SOURCE_CONTINUE while more rows remain, G_SOURCE_REMOVE when done.
     static gboolean browse_create_rows_chunk(gpointer data);
     void cancel_browse_chunking();
+    bool sort_all_music_in_place();
+    void rebuild_all_music_window(size_t start);
+    void update_all_music_window(GtkAdjustment* adjustment);
+    void rebuild_browse_artwork_index();
     void show_browse_mode(BrowseMode mode);
     GtkWidget* build_track_columns_header(const TrackRowOptions& options);
     GtkWidget* create_browse_track_header();
@@ -373,6 +385,7 @@ private:
     // Sticky Header
     void setup_sticky_header(MiddleLibrary* middle);
     void update_sticky_header_visibility();
+    void set_header_hovered(bool hovered);
 
     // Search Entry & Recent Queries
     void setup_search_entry();

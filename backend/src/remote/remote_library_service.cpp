@@ -325,6 +325,45 @@ std::vector<Track> RemoteLibraryService::search_tracks(const std::string& query,
     return out;
 }
 
+std::vector<Track> RemoteLibraryService::get_tracks_by_ids(
+    const std::vector<std::string>& track_ids, bool prefetch_art) {
+    std::vector<Track> out;
+    if (!catalogue_ || track_ids.empty()) return out;
+
+    std::vector<std::string> remote_ids;
+    remote_ids.reserve(track_ids.size());
+    for (const auto& id : track_ids) {
+        if (id.rfind("remote:", 0) == 0 && id.size() > 7)
+            remote_ids.push_back(id.substr(7));
+    }
+    if (remote_ids.empty()) return out;
+
+    const auto infos = catalogue_->get_tracks(remote_ids);
+    std::vector<std::string> shas;
+    shas.reserve(infos.size());
+    for (const auto& kv : infos) {
+        if (!kv.second.file_sha256.empty()) shas.push_back(kv.second.file_sha256);
+    }
+    const auto files = catalogue_->get_files(shas);
+    int prefetch_budget = prefetch_art ? kMaxArtworkEnqueuesPerPage : 0;
+    CancellationToken cancel;
+    out.reserve(track_ids.size());
+    for (const auto& id : track_ids) {
+        if (id.rfind("remote:", 0) != 0) continue;
+        auto it = infos.find(id.substr(7));
+        if (it == infos.end()) continue;
+        const auto& info = it->second;
+        const RemoteFileInfo* file = nullptr;
+        if (!info.file_sha256.empty()) {
+            auto fit = files.find(info.file_sha256);
+            if (fit != files.end()) file = &fit->second;
+        }
+        out.push_back(make_remote_track(info, prefetch_art, cancel, file,
+                                        &prefetch_budget));
+    }
+    return out;
+}
+
 std::string RemoteLibraryService::prefetch_artwork(
     const RemoteTrackInfo& info, const CancellationToken& cancel) {
     if (!repository_ || !cache_ || info.artwork_sha256.empty() ||
@@ -339,6 +378,19 @@ std::string RemoteLibraryService::prefetch_artwork(
     return {};
 }
 
+std::string RemoteLibraryService::request_artwork(
+    const std::string& artwork_sha256) {
+    if (artwork_sha256.empty() || !cache_ || !artwork_prefetcher_) return {};
+    if (auto cached = cache_->cached_path(artwork_sha256)) return *cached;
+    artwork_prefetcher_->enqueue(artwork_sha256, /*priority=*/1);
+    return {};
+}
+
+std::unordered_map<std::string, int> RemoteLibraryService::get_remote_play_counts() const {
+    if (!storage_) return {};
+    return storage_->get_remote_play_counts();
+}
+
 void RemoteLibraryService::set_artwork_ready_callback(
     std::function<void(std::string artwork_sha256, std::string cached_path)> cb) {
     std::lock_guard<std::mutex> lock(artwork_callback_mutex_);
@@ -349,10 +401,15 @@ Track RemoteLibraryService::make_remote_track(const RemoteTrackInfo& info,
                                               bool prefetch_art,
                                               const CancellationToken& cancel,
                                               const RemoteFileInfo* file,
-                                              int* prefetch_budget) {
+                                              int* prefetch_budget,
+                                              const std::unordered_map<std::string, int>* play_counts) {
     auto dto = remote_track_to_track(info, file);
     Track track = dto ? *dto : Track{};
     track.id = "remote:" + info.id;
+    if (play_counts) {
+        auto it = play_counts->find(track.id);
+        if (it != play_counts->end()) track.play_count = it->second;
+    }
     track.title = info.title;
     track.artist = info.artist;
     track.album = info.album;
@@ -398,6 +455,7 @@ std::vector<Track> RemoteLibraryService::get_all_remote_tracks(
     for (const auto& info : infos)
         if (!info.file_sha256.empty()) shas.push_back(info.file_sha256);
     auto files = catalogue_->get_files(shas);
+    const auto play_counts = get_remote_play_counts();
     out.reserve(infos.size());
     int prefetch_budget = kMaxArtworkEnqueuesPerPage;
     for (const auto& info : infos) {
@@ -408,7 +466,7 @@ std::vector<Track> RemoteLibraryService::get_all_remote_tracks(
             if (it != files.end()) file = &it->second;
         }
         out.push_back(make_remote_track(info, prefetch_art, cancel, file,
-                                        &prefetch_budget));
+                                        &prefetch_budget, &play_counts));
     }
     return out;
 }
@@ -442,6 +500,7 @@ std::vector<Track> RemoteLibraryService::get_recently_played_remote_tracks(
     for (const auto& info : infos)
         if (!info.file_sha256.empty()) shas.push_back(info.file_sha256);
     auto files = catalogue_->get_files(shas);
+    const auto play_counts = get_remote_play_counts();
     out.reserve(infos.size());
     int prefetch_budget = kMaxArtworkEnqueuesPerPage;
     for (const auto& info : infos) {
@@ -452,7 +511,7 @@ std::vector<Track> RemoteLibraryService::get_recently_played_remote_tracks(
             if (it != files.end()) file = &it->second;
         }
         out.push_back(make_remote_track(info, prefetch_art, cancel, file,
-                                        &prefetch_budget));
+                                        &prefetch_budget, &play_counts));
     }
     return out;
 }
@@ -600,6 +659,7 @@ std::vector<Track> RemoteLibraryService::get_remote_tracks_by_genre(
     for (const auto& info : infos)
         if (!info.file_sha256.empty()) shas.push_back(info.file_sha256);
     auto files = catalogue_->get_files(shas);
+    const auto play_counts = get_remote_play_counts();
     out.reserve(infos.size());
     int prefetch_budget = kMaxArtworkEnqueuesPerPage;
     for (const auto& info : infos) {
@@ -610,7 +670,7 @@ std::vector<Track> RemoteLibraryService::get_remote_tracks_by_genre(
             if (it != files.end()) file = &it->second;
         }
         out.push_back(make_remote_track(info, prefetch_art, cancel, file,
-                                        &prefetch_budget));
+                                        &prefetch_budget, &play_counts));
     }
     return out;
 }

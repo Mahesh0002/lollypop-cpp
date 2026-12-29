@@ -17,6 +17,7 @@
 #include "util/safe_gtk.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <gtk/gtk.h>
 #include <memory>
@@ -24,6 +25,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <utility>
 #include <vector>
 
@@ -169,6 +171,10 @@ void SearchResultsPage::show_browse_mode(BrowseMode mode) {
     safe_flow_box_remove_all(GTK_FLOW_BOX(browse_genres_));
     safe_flow_box_remove_all(GTK_FLOW_BOX(browse_artists_));
     browse_rows_.clear();
+    browse_artwork_index_.clear();
+    all_music_tracks_.clear();
+    all_music_window_start_ = 0;
+    all_music_window_count_ = 0;
     browse_tiles_.clear();
     browse_artist_tiles_.clear();
     for (auto pair : {std::make_pair(browse_tracks_, BrowseMode::RecentTracks),
@@ -395,7 +401,7 @@ void SearchResultsPage::render_album_tracks(const Album& album) {
         const Track& track = tracks[i];
 
         TrackRowOptions options;
-        options.show_track_number = true;
+        options.show_track_number = false;
         options.show_album = true;
         options.show_duration = true;
         options.show_favourite = true;
@@ -494,6 +500,128 @@ void SearchResultsPage::show_genre_tracks(const std::string& genre) {
     }).detach();
 }
 
+bool SearchResultsPage::sort_all_music_in_place() {
+    if (browse_mode_ != BrowseMode::AllMusic || all_music_tracks_.empty())
+        return false;
+
+    sort_tracks_for_column(all_music_tracks_, config_.sort_column,
+                           config_.sort_ascending);
+    result_track_ids_.clear();
+    result_track_ids_.reserve(all_music_tracks_.size());
+    for (const auto& track : all_music_tracks_)
+        result_track_ids_.push_back(track.id);
+
+    rebuild_all_music_window(all_music_window_start_);
+    return true;
+}
+
+void SearchResultsPage::rebuild_all_music_window(size_t start) {
+    if (browse_mode_ != BrowseMode::AllMusic) return;
+    if (all_music_tracks_.empty()) {
+        safe_list_box_remove_all(GTK_LIST_BOX(browse_all_music_tracks_));
+        browse_rows_.clear();
+        browse_artwork_index_.clear();
+        all_music_window_start_ = 0;
+        all_music_window_count_ = 0;
+        return;
+    }
+
+    constexpr size_t kDefaultWindowRows = 80;
+    size_t window_rows = kDefaultWindowRows;
+    if (const char* env = g_getenv("LOLLYPOP_ALL_MUSIC_WINDOW")) {
+        char* end = nullptr;
+        long v = std::strtol(env, &end, 10);
+        if (end && *end == '\0' && v >= 20) window_rows = static_cast<size_t>(v);
+    }
+    window_rows = std::min(window_rows, all_music_tracks_.size());
+    if (start + window_rows > all_music_tracks_.size()) {
+        start = all_music_tracks_.size() - window_rows;
+    }
+    if (start == all_music_window_start_ && browse_rows_.size() == window_rows &&
+        !browse_rows_.empty() && browse_rows_[0] &&
+        all_music_tracks_[start].id == browse_rows_[0]->track().id) {
+        return;
+    }
+
+    all_music_window_start_ = start;
+    all_music_window_count_ = window_rows;
+    int row_height = 56;
+    if (!browse_rows_.empty() && browse_rows_[0] && browse_rows_[0]->get_widget()) {
+        const int h = gtk_widget_get_height(browse_rows_[0]->get_widget());
+        if (h > 0) row_height = h;
+    } else if (GTK_IS_WIDGET(browse_all_music_tracks_) &&
+               gtk_widget_get_first_child(browse_all_music_tracks_)) {
+        const int h = gtk_widget_get_height(gtk_widget_get_first_child(browse_all_music_tracks_));
+        if (h > 0) row_height = h;
+    }
+    safe_list_box_remove_all(GTK_LIST_BOX(browse_all_music_tracks_));
+    browse_rows_.clear();
+    browse_rows_.reserve(window_rows);
+    browse_artwork_index_.clear();
+
+    auto add_spacer = [&](size_t rows) {
+        if (rows == 0) return;
+        GtkWidget* spacer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        gtk_widget_set_size_request(spacer, -1, static_cast<int>(rows) * row_height);
+        gtk_widget_set_visible(spacer, TRUE);
+        safe_list_box_append(GTK_LIST_BOX(browse_all_music_tracks_), spacer);
+    };
+    add_spacer(start);
+
+    TrackRowOptions options = make_track_row_options();
+    options.show_track_number = false;
+    for (size_t i = start; i < start + window_rows; ++i) {
+        const auto& track = all_music_tracks_[i];
+        auto row = std::make_unique<TrackRow>(main_window_, track,
+                                             static_cast<int>(i + 1), options);
+        row->set_play_callback([this](const Track& t) { on_track_played(t, 0); });
+        row->set_like_callback([this](const Track& t, bool liked) {
+            on_track_liked(t, liked);
+        });
+        if (backend_controller_ && !track.artwork_sha256.empty() &&
+            track.artwork_path.empty()) {
+            if (auto* rs = backend_controller_->get_remote_service()) {
+                if (auto cached = rs->request_artwork(track.artwork_sha256);
+                    !cached.empty()) {
+                    row->refresh_artwork(track.artwork_sha256, cached);
+                }
+            }
+        }
+        safe_list_box_append(GTK_LIST_BOX(browse_all_music_tracks_),
+                             row->get_widget());
+        browse_rows_.push_back(std::move(row));
+    }
+    add_spacer(all_music_tracks_.size() - (start + window_rows));
+    rebuild_browse_artwork_index();
+}
+
+void SearchResultsPage::update_all_music_window(GtkAdjustment* adjustment) {
+    if (!adjustment || browse_mode_ != BrowseMode::AllMusic ||
+        all_music_tracks_.empty() || all_music_window_count_ == 0)
+        return;
+
+    const double page = std::max(1.0, gtk_adjustment_get_page_size(adjustment));
+    const double row_h = std::max(1.0,
+        gtk_adjustment_get_upper(adjustment) / std::max<size_t>(1, all_music_tracks_.size()));
+    const size_t approx_row = static_cast<size_t>(
+        std::max(0.0, gtk_adjustment_get_value(adjustment)) / row_h);
+    const size_t half = all_music_window_count_ / 2;
+    size_t target = approx_row > half ? approx_row - half : 0;
+    if (all_music_window_start_ + all_music_window_count_ < approx_row) {
+        target = approx_row - (all_music_window_count_ / 4);
+    }
+    rebuild_all_music_window(target);
+}
+
+void SearchResultsPage::rebuild_browse_artwork_index() {
+    browse_artwork_index_.clear();
+    for (auto& row : browse_rows_) {
+        if (!row) continue;
+        const std::string sha = row->track().artwork_sha256;
+        if (!sha.empty()) browse_artwork_index_[sha].push_back(row.get());
+    }
+}
+
 void SearchResultsPage::load_browse_page() {
     if (browse_loading_ || browse_chunking_ || !browse_has_more_) return;
     // The search page is cloud-specific: browse the remote catalogue.
@@ -521,20 +649,44 @@ void SearchResultsPage::load_browse_page() {
     // pages fetch 40 at a time and pull further pages on scroll.
     const int limit = mode == BrowseMode::Landing ? 5 : 40;
     const auto generation = current_generation_;
+    const auto sort_column = config_.sort_column;
+    const bool sort_ascending = config_.sort_ascending;
     auto alive = alive_;
     auto* self = this;
-    std::thread([alive, remote_service, self, mode, offset, limit, generation]() {
-        auto* p = new BrowsePayload{alive, self, generation, static_cast<int>(mode), limit, {}, {}, {}, {}};
+    std::thread([alive, remote_service, self, mode, offset, limit, generation,
+                 sort_column, sort_ascending]() {
+        auto* p = new BrowsePayload{alive, self, generation, static_cast<int>(mode), limit,
+                                    {}, {}, {}, {}, {}, false};
         {
             // The page destructor waits for database users before the service is destroyed.
             std::lock_guard<std::mutex> lock(g_search_mutex);
             if (!*alive) { delete p; return; }
-            if (mode == BrowseMode::Landing || mode == BrowseMode::RecentTracks)
+            if (mode == BrowseMode::Landing || mode == BrowseMode::RecentTracks) {
                 p->tracks = remote_service->get_recently_played_remote_tracks(
-                    limit, offset, false);
-            if (mode == BrowseMode::Landing || mode == BrowseMode::AllMusic)
-                p->tracks = remote_service->get_all_remote_tracks(
-                    limit, false, {}, offset);
+                    limit, offset, true);
+            } else if (mode == BrowseMode::AllMusic) {
+                // Load the whole remote catalogue in small pages, then sort the
+                // combined list once. Sorting only a 40-track page makes genres
+                // and other columns patchy across the rest of the catalogue.
+                // Artwork is enqueued later per rendered row chunk, not here.
+                constexpr int kAllMusicPageSize = 40;
+                int page_offset = offset;
+                while (*alive) {
+                    auto page = remote_service->get_all_remote_tracks(
+                        kAllMusicPageSize, /*prefetch_art=*/false, {}, page_offset);
+                    if (page.empty()) break;
+                    const size_t page_size = page.size();
+                    p->tracks.insert(p->tracks.end(),
+                                     std::make_move_iterator(page.begin()),
+                                     std::make_move_iterator(page.end()));
+                    if (page_size < static_cast<size_t>(kAllMusicPageSize)) break;
+                    page_offset += static_cast<int>(page_size);
+                }
+                if (*alive) {
+                    sort_tracks_for_column(p->tracks, sort_column, sort_ascending);
+                    p->all_music_complete = true;
+                }
+            }
             if (mode == BrowseMode::Landing || mode == BrowseMode::RecentAlbums)
                 p->recent_albums = remote_service->get_recently_played_remote_album_page(
                     limit, offset);
@@ -557,14 +709,23 @@ void SearchResultsPage::load_browse_page() {
                                  mode == BrowseMode::Artists ? p->artists.size() : p->albums.size();
             self->browse_loading_ = false;
             // Only View all lists page; Landing stays a fixed 5-item preview.
-            self->browse_has_more_ = mode != BrowseMode::Landing && count == static_cast<size_t>(p->limit);
-            const bool first_page = self->browse_offset_ == 0;
+            // AllMusic loads the entire catalogue up front and sorts in place.
+            self->browse_has_more_ = !p->all_music_complete &&
+                                     mode != BrowseMode::Landing &&
+                                     count == static_cast<size_t>(p->limit);
             self->browse_offset_ += count;
-            if (mode == BrowseMode::AllMusic && !p->tracks.empty() && first_page) {
-                sort_tracks_for_column(p->tracks, self->config_.sort_column,
-                                       self->config_.sort_ascending);
-            }
+            if (p->all_music_complete)
+                self->all_music_tracks_ = p->tracks;
             for (const auto& track : p->tracks) self->result_track_ids_.push_back(track.id);
+            if (mode == BrowseMode::AllMusic && p->all_music_complete) {
+                self->cancel_browse_chunking();
+                self->all_music_window_start_ = 0;
+                self->all_music_window_count_ = 0;
+                self->rebuild_all_music_window(0);
+                gtk_label_set_text(GTK_LABEL(self->browse_message_),
+                    self->all_music_tracks_.empty() ? "No music in the cloud library" : "");
+                return G_SOURCE_REMOVE;
+            }
             // Track rows are created incrementally (after albums) across idle
             // callbacks so the GTK main loop stays responsive while a page of
             // up to 40 TrackRow widgets loads.
@@ -683,9 +844,10 @@ gboolean SearchResultsPage::browse_create_rows_chunk(gpointer data) {
     constexpr size_t kChunkSize = 8;
     const auto mode = self->browse_pending_mode_;
     TrackRowOptions options = self->make_track_row_options();
-    options.show_track_number = true;
+    options.show_track_number = false;
     size_t end = std::min(self->browse_pending_index_ + kChunkSize,
                           self->browse_pending_tracks_.size());
+    int artwork_budget = kChunkSize;
     for (size_t i = self->browse_pending_index_; i < end; ++i) {
         const auto& track = self->browse_pending_tracks_[i];
         auto row = std::make_unique<TrackRow>(self->main_window_, track,
@@ -694,14 +856,16 @@ gboolean SearchResultsPage::browse_create_rows_chunk(gpointer data) {
         row->set_play_callback([self, index](const Track& t) { self->on_track_played(t, index); });
         row->set_like_callback([self](const Track& t, bool liked) { self->on_track_liked(t, liked); });
 
-        // Insert-time cache check: show already-cached remote artwork immediately.
-        if (self->backend_controller_ && !track.artwork_sha256.empty() && track.artwork_path.empty()) {
+        // Artwork loads per rendered chunk, not for the whole catalogue at once.
+        // Rows start with the ArtworkView placeholder; ready art fills them via
+        // on_artwork_ready by sha256.
+        if (artwork_budget > 0 && self->backend_controller_ &&
+            !track.artwork_sha256.empty() && track.artwork_path.empty()) {
             if (auto* rs = self->backend_controller_->get_remote_service()) {
-                if (auto* cache = rs->cache()) {
-                    if (auto p = cache->cached_path(track.artwork_sha256)) {
-                        row->refresh_artwork(track.artwork_sha256, *p);
-                    }
+                if (auto cached = rs->request_artwork(track.artwork_sha256); !cached.empty()) {
+                    row->refresh_artwork(track.artwork_sha256, cached);
                 }
+                --artwork_budget;
             }
         }
 
@@ -711,6 +875,7 @@ gboolean SearchResultsPage::browse_create_rows_chunk(gpointer data) {
         self->browse_rows_.push_back(std::move(row));
     }
     self->browse_pending_index_ = end;
+    self->rebuild_browse_artwork_index();
     if (self->browse_pending_index_ >= self->browse_pending_tracks_.size()) {
         // Final chunk done: clear pending state and set the empty-state message.
         const bool empty = self->browse_rows_.empty() && self->browse_tiles_.empty() &&

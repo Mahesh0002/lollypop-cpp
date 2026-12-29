@@ -375,12 +375,16 @@ void SearchResultsPage::clear_rows() {
 }
 
 void SearchResultsPage::refresh() {
-    if (!current_query_.empty()) {
-        search(current_query_);
-    } else if (cloud_browse_mode_) {
+    // Called on library_changed (play statistics, history, likes, scan events).
+    // Rebuilding the current view here caused every click or like to reset the
+    // page, even jumping out of a genre/album track view back to the browse
+    // page. Search rows, browse rows, likes and artwork all update in place via
+    // on_artwork_ready and row callbacks, so no rebuild is needed.
+    if (!current_query_.empty()) return;
+    if (viewing_album_ || gtk_widget_get_visible(album_tracks_page_.get())) return;
+    if (cloud_browse_mode_) {
         load_cloud_library();
-    } else {
-        show_browse_mode(browse_mode_);
+        return;
     }
 }
 

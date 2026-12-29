@@ -74,24 +74,29 @@ void SearchResultsPage::set_search_spinner(bool active) {
 // ============================================================================
 // SEARCH ENTRY & RECENT QUERIES
 // ============================================================================
+void SearchResultsPage::set_header_hovered(bool hovered) {
+    if (header_hovered_ == hovered) return;
+    header_hovered_ = hovered;
+    update_header_expansion();
+}
+
 void SearchResultsPage::update_header_expansion() {
-    const bool has_query = !current_query_.empty() || !pending_query_.empty();
-    const bool expanded = is_searching_ || has_query || cloud_browse_mode_;
+    // Collapsed header: plain searchbar + history/clock + upload button.
+    // Hovering the header reveals the filter chips, scope pills, genre row,
+    // and query label along the searchbar.
+    const bool expanded = header_hovered_;
     if (sticky_header_) {
         if (expanded) gtk_widget_add_css_class(sticky_header_.get(), "search-header-expanded");
         else gtk_widget_remove_css_class(sticky_header_.get(), "search-header-expanded");
-        // (Filter chips and scope pills are now persistent, not inside revealers,
-        // so there are no "filter-revealer"/"scope-revealer"/"query-revealer" children.)
     }
-    // Collapse the "Search" title label while searching so it doesn't steal
-    // space from the hero entry on narrow widths.
+    if (header_hover_revealer_) {
+        gtk_revealer_set_reveal_child(GTK_REVEALER(header_hover_revealer_.get()),
+                                      expanded ? TRUE : FALSE);
+    }
+    // Show the "Search" title only in the expanded state so the collapsed
+    // header stays a plain searchbar.
     if (search_label_) {
-        gtk_widget_set_visible(search_label_.get(), expanded ? FALSE : TRUE);
-    }
-    if (genre_button_) {
-        if (GtkWidget* genre_row = gtk_widget_get_parent(genre_button_)) {
-            gtk_widget_set_visible(genre_row, expanded ? TRUE : FALSE);
-        }
+        gtk_widget_set_visible(search_label_.get(), expanded ? TRUE : FALSE);
     }
 }
 
@@ -431,6 +436,10 @@ void SearchResultsPage::cancel_active_search() {
 void SearchResultsPage::handle_scroll(GtkAdjustment* adjustment) {
     if (!adjustment || browse_mode_ == BrowseMode::Landing || !browse_page_ ||
         !gtk_widget_get_visible(browse_page_.get())) return;
+    if (browse_mode_ == BrowseMode::AllMusic) {
+        update_all_music_window(adjustment);
+        return;
+    }
     if (gtk_adjustment_get_value(adjustment) + gtk_adjustment_get_page_size(adjustment) >=
         gtk_adjustment_get_upper(adjustment) - 300) load_browse_page();
 }

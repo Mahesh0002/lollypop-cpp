@@ -4,6 +4,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include "remote/cancellation.hpp"
 #include "remote/huggingface_repository_client.hpp"
 #include "remote/s3_bucket_repository_client.hpp"
@@ -99,6 +100,12 @@ public:
     std::vector<Track> get_remote_tracks_by_genre(
         const std::string& genre, int limit = 50, int offset = 0,
         bool prefetch_art = false, const CancellationToken& cancel = {});
+    // Hydrate full "remote:<id>" track IDs (e.g. the playback queue) from the
+    // active catalogue snapshot in input order. Missing IDs are skipped. When
+    // prefetch_art is true, uncached cover art is enqueued asynchronously and
+    // delivered via on_artwork_ready_callback.
+    std::vector<Track> get_tracks_by_ids(const std::vector<std::string>& track_ids,
+                                         bool prefetch_art = true);
     // Prefetch and cache a remote track's artwork object (keyed by artwork
     // sha256). Returns the local cached artwork path, or empty when
     // unavailable. Public so playback initiation can also warm the cache.
@@ -106,6 +113,11 @@ public:
     // the result is delivered via on_artwork_ready_callback.
     std::string prefetch_artwork(const RemoteTrackInfo& info,
                                  const CancellationToken& cancel);
+    // Same as prefetch_artwork(), keyed by artwork sha256 alone. Returns a
+    // cached path on hit; on miss enqueues an async fetch and returns empty.
+    std::string request_artwork(const std::string& artwork_sha256);
+    // Play counts for cloud tracks read from listening history.
+    std::unordered_map<std::string, int> get_remote_play_counts() const;
 
     // Set a callback fired (on a worker thread) when artwork becomes
     // available. The caller must dispatch to GTK if it touches the UI.
@@ -141,6 +153,7 @@ private:
     Track make_remote_track(const RemoteTrackInfo& info, bool prefetch_art,
                             const CancellationToken& cancel,
                             const RemoteFileInfo* file = nullptr,
-                            int* prefetch_budget = nullptr);
+                            int* prefetch_budget = nullptr,
+                            const std::unordered_map<std::string, int>* play_counts = nullptr);
 };
 }  // namespace lollypop

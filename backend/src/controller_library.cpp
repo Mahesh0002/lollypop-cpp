@@ -28,6 +28,7 @@
 #include <filesystem>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace lollypop {
@@ -672,8 +673,39 @@ std::vector<std::string> BackendController::get_sorted_track_ids(
 
 std::vector<Track> BackendController::get_tracks_by_ids(
     const std::vector<std::string>& track_ids) {
-    std::lock_guard<std::mutex> lock(storage_mutex_);
-    return storage_->get_tracks_by_ids(track_ids);
+    // The playback queue mixes local IDs and "remote:<catalogue id>" IDs.
+    // Resolve each namespace from its own store, then restore input order.
+    std::vector<std::string> local_ids;
+    std::vector<std::string> remote_ids;
+    local_ids.reserve(track_ids.size());
+    remote_ids.reserve(track_ids.size());
+    for (const auto& id : track_ids) {
+        if (id.rfind("remote:", 0) == 0) remote_ids.push_back(id);
+        else local_ids.push_back(id);
+    }
+
+    std::unordered_map<std::string, Track> by_id;
+    {
+        std::lock_guard<std::mutex> lock(storage_mutex_);
+        if (storage_ && !local_ids.empty()) {
+            for (auto& track : storage_->get_tracks_by_ids(local_ids)) {
+                by_id.emplace(track.id, std::move(track));
+            }
+        }
+    }
+    if (remote_service_ && !remote_ids.empty()) {
+        for (auto& track : remote_service_->get_tracks_by_ids(remote_ids)) {
+            by_id.emplace(track.id, std::move(track));
+        }
+    }
+
+    std::vector<Track> tracks;
+    tracks.reserve(by_id.size());
+    for (const auto& id : track_ids) {
+        auto it = by_id.find(id);
+        if (it != by_id.end()) tracks.push_back(it->second);
+    }
+    return tracks;
 }
 
 TrackPage BackendController::get_track_page(

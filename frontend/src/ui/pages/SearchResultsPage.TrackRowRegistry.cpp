@@ -164,8 +164,16 @@ void SearchResultsPage::on_artwork_ready(const std::string& sha,
 
     // Search results track rows.
     for (auto& section : sections_) refresh_container(section.track_rows);
-    // Cloud browse / album-tracks rows (same row type, same matching key).
-    refresh_container(browse_rows_);
+    // Cloud browse rows are indexed by artwork SHA so updates are O(matches).
+    auto it = browse_artwork_index_.find(sha);
+    if (it != browse_artwork_index_.end()) {
+        for (TrackRow* row : it->second) {
+            if (row) row->refresh_artwork(sha, path);
+        }
+    }
+    for (auto& track : all_music_tracks_) {
+        if (track.artwork_sha256 == sha) track.artwork_path = path;
+    }
     refresh_container(album_track_rows_);
     // Cloud browse tiles (genre cards prefetch their cover art asynchronously).
     for (auto& tile : browse_tiles_) {

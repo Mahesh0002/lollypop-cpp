@@ -298,7 +298,7 @@ void SearchResultsPage::on_sort_action(GSimpleAction* action, GVariant*,
 
 TrackRowOptions SearchResultsPage::make_track_row_options() const {
     TrackRowOptions options;
-    options.show_track_number = true;
+    options.show_track_number = false;
     options.show_album = config_.col_album;
     options.show_duration = config_.col_duration;
     options.show_favourite = config_.col_favourite;
@@ -322,6 +322,10 @@ void SearchResultsPage::on_track_column_sort(const char* field) {
     if (current_query_.empty()) {
         update_sort_indicators(browse_tracks_header_);
         update_sort_indicators(browse_all_music_header_);
+        // AllMusic holds the full sorted catalogue; reorder existing rows
+        // instead of tearing down and reloading the page.
+        if (browse_mode_ == BrowseMode::AllMusic && sort_all_music_in_place())
+            return;
         show_browse_mode(browse_mode_);
     } else {
         re_render_with_scope();

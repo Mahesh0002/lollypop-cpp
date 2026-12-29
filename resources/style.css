@@ -2206,7 +2206,6 @@ scrollbar button {
 }
 
 .search-sticky-header:hover,
-.search-sticky-header:focus-within,
 .search-sticky-header.search-header-expanded {
     box-shadow: 0 1px 0 var(--border-subtle);
 }

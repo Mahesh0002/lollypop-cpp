@@ -14,6 +14,7 @@
 #pragma once
 
 #include <gtk/gtk.h>
+#include <sigc++/connection.h>
 #include <functional>
 #include <memory>
 #include <string>
@@ -143,6 +144,9 @@ private:
 
     // Retain TrackRow wrappers while their widgets are parented in the queue.
     std::vector<std::unique_ptr<TrackRow>> queue_rows_;
+
+    sigc::connection artwork_ready_connection_;
+    void on_artwork_ready(const std::string& sha, const std::string& path);
 
     void setup_ui();
     void create_artwork_section();

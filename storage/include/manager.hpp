@@ -6,6 +6,7 @@
 #pragma once
 
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include <optional>
@@ -74,6 +75,8 @@ public:
     // Distinct remote ("remote:<id>") track ids ordered by most recent play.
     std::vector<std::string> get_recently_played_remote_track_ids(
         int limit = 50, int offset = 0) const;
+    // Play counts for remote tracks, derived from listening history.
+    std::unordered_map<std::string, int> get_remote_play_counts() const;
     bool record_listening_history(const ListeningHistoryEntry& entry);
 
     bool insert_tracks_batch(const std::vector<Track>& tracks);

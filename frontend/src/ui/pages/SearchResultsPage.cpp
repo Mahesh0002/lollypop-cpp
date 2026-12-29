@@ -238,7 +238,42 @@ void SearchResultsPage::setup_ui() {
 
     gtk_box_append(GTK_BOX(sticky_header_.get()), search_row);
 
-    // --- Filter Chips Row (Local / Cloud / Genres) - revealed on hover/active ---
+    // --- Hover-revealed tags (filter chips, scope pills, query label, genre row) ---
+    header_hover_revealer_.reset(gtk_revealer_new());
+    g_object_ref_sink(header_hover_revealer_.get());
+    gtk_widget_set_hexpand(header_hover_revealer_.get(), TRUE);
+    gtk_revealer_set_transition_type(
+        GTK_REVEALER(header_hover_revealer_.get()),
+        GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+    gtk_revealer_set_transition_duration(GTK_REVEALER(header_hover_revealer_.get()), 180);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(header_hover_revealer_.get()), FALSE);
+    gtk_widget_set_visible(header_hover_revealer_.get(), TRUE);
+    gtk_box_append(GTK_BOX(sticky_header_.get()), header_hover_revealer_.get());
+    // MiddleLibrary watches this revealer to keep the content offset in sync.
+    g_object_set_data(G_OBJECT(sticky_header_.get()), "filter-revealer",
+                      header_hover_revealer_.get());
+
+    header_hover_box_.reset(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0));
+    g_object_ref_sink(header_hover_box_.get());
+    gtk_widget_set_hexpand(header_hover_box_.get(), TRUE);
+    gtk_widget_set_visible(header_hover_box_.get(), TRUE);
+    gtk_revealer_set_child(GTK_REVEALER(header_hover_revealer_.get()),
+                           header_hover_box_.get());
+
+    // Hover the header to reveal the tags; leaving collapses back to the plain
+    // searchbar + history/clock + upload buttons.
+    GtkEventController* header_motion = gtk_event_controller_motion_new();
+    gtk_widget_add_controller(sticky_header_.get(), header_motion);
+    g_signal_connect(header_motion, "enter",
+        G_CALLBACK(+[](GtkEventControllerMotion*, double, double, gpointer user_data) {
+            static_cast<SearchResultsPage*>(user_data)->set_header_hovered(true);
+        }), this);
+    g_signal_connect(header_motion, "leave",
+        G_CALLBACK(+[](GtkEventControllerMotion*, gpointer user_data) {
+            static_cast<SearchResultsPage*>(user_data)->set_header_hovered(false);
+        }), this);
+
+    // --- Filter Chips Row (Local / Cloud / Genres) ---
     filter_chips_box_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8));
     g_object_ref_sink(filter_chips_box_.get());
     gtk_widget_add_css_class(filter_chips_box_.get(), "search-filter-chips");
@@ -246,14 +281,13 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_margin_end(filter_chips_box_.get(), 24);
     gtk_widget_set_margin_bottom(filter_chips_box_.get(), 8);
     gtk_widget_set_visible(filter_chips_box_.get(), TRUE);
-    // Filter chips are persistent controls (not hover-only) for discoverability.
     // Append before setup so child controls find their parent in the tree.
-    gtk_box_append(GTK_BOX(sticky_header_.get()), filter_chips_box_.get());
+    gtk_box_append(GTK_BOX(header_hover_box_.get()), filter_chips_box_.get());
     setup_filter_chips();
     setup_genre_filter_popover(SearchSectionType::Songs);
     setup_sort_menu();
 
-    // --- Scope Pills Row - always visible for discoverability ---
+    // --- Scope Pills Row ---
     scope_pills_box_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6));
     g_object_ref_sink(scope_pills_box_.get());
     gtk_widget_add_css_class(scope_pills_box_.get(), "search-scope-pills");
@@ -262,8 +296,7 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_margin_bottom(scope_pills_box_.get(), 8);
     gtk_widget_set_visible(scope_pills_box_.get(), TRUE);
     setup_scope_pills();
-    // Scope pills are persistent controls (not hover-only) for discoverability.
-    gtk_box_append(GTK_BOX(sticky_header_.get()), scope_pills_box_.get());
+    gtk_box_append(GTK_BOX(header_hover_box_.get()), scope_pills_box_.get());
 
     // --- Query Label (shows "Results for 'query'") ---
     query_label_.reset(gtk_label_new(""));
@@ -273,7 +306,7 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_margin_start(query_label_.get(), 24);
     gtk_widget_set_margin_end(query_label_.get(), 24);
     gtk_widget_set_visible(query_label_.get(), TRUE);
-    gtk_box_append(GTK_BOX(sticky_header_.get()), query_label_.get());
+    gtk_box_append(GTK_BOX(header_hover_box_.get()), query_label_.get());
 
     // --- Progress Wave Container (hidden until playing) ---
     progress_wave_container_.reset(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0));
@@ -285,8 +318,8 @@ void SearchResultsPage::setup_ui() {
     gtk_widget_set_visible(progress_wave_container_.get(), FALSE);
     gtk_box_append(GTK_BOX(sticky_header_.get()), progress_wave_container_.get());
 
-    // Hover no-op: filter/scope are persistent (no revealers). Expansion is
-    // driven by update_header_expansion() based on search state.
+    // Start with the collapsed plain header until hovered.
+    update_header_expansion();
 
     // ============================================================
     // CONTENT AREA (GtkStack for scope pages)

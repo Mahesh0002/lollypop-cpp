@@ -26,6 +26,7 @@ struct BrowsePayload {
     std::vector<Album> albums;
     std::vector<Album> genres;
     std::vector<Artist> artists;
+    bool all_music_complete = false;
 };
 
 struct BrowseChunkPayload {

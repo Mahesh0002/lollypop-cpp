@@ -6,6 +6,7 @@
 #include "panels/progress_wave.hpp"
 #include "panels/spectrum_router.hpp"
 #include "main_window.hpp"
+#include "controller.hpp"
 #include "services/IPlayerService.hpp"
 #include "services/ILyricsService.hpp"
 #include "services/ILibraryService.hpp"
@@ -167,9 +168,21 @@ RightNowPlaying::RightNowPlaying(MainWindow* main_window,
       queue_undo_button_(nullptr) {
     setup_ui();
     tick_callback_id_ = gtk_widget_add_tick_callback(main_box_, on_allocation_tick, this, nullptr);
+
+    // Refresh queue rows when an async remote artwork fetch completes.
+    if (main_window_) {
+        if (auto* controller = dynamic_cast<BackendController*>(
+                main_window_->get_backend())) {
+            artwork_ready_connection_ = controller->artwork_ready.connect(
+                [this](const std::string& sha, const std::string& path) {
+                    on_artwork_ready(sha, path);
+                });
+        }
+    }
 }
 
 RightNowPlaying::~RightNowPlaying() {
+    artwork_ready_connection_.disconnect();
     if (tick_callback_id_ && main_box_) {
         gtk_widget_remove_tick_callback(main_box_, tick_callback_id_);
         tick_callback_id_ = 0;
@@ -729,6 +742,14 @@ void RightNowPlaying::set_buffering(bool buffering) {
 void RightNowPlaying::set_queue(
     const std::vector<std::string>& queue_track_ids) {
     populate_queue(queue_track_ids);
+}
+
+void RightNowPlaying::on_artwork_ready(const std::string& sha,
+                                       const std::string& path) {
+    if (sha.empty() || path.empty()) return;
+    for (auto& row : queue_rows_) {
+        if (row) row->refresh_artwork(sha, path);
+    }
 }
 
 void RightNowPlaying::set_lyrics(const std::string& lyrics) {
