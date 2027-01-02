@@ -23,7 +23,7 @@ jobs:
             cmake gcc gettext pkgconf python \
             python-gobject gobject-introspection-runtime \
             gtk4 libadwaita sqlite \
-            gstreamer gst-plugins-base \
+            gstreamer gst-plugins-base gst-plugins-good \
             taglib curl glibmm-2.68 \
             gtest \
             xorg-server-xvfb

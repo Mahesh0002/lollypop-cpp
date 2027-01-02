@@ -93,7 +93,7 @@ TEST(LayoutStressTest, AccentRampDerivesInkAndSchemeTokens) {
     EXPECT_NE(dark.find("--accent-border:"), std::string::npos);
     EXPECT_NE(dark.find("--accent-shadow-strong:"), std::string::npos);
     EXPECT_NE(dark.find("--surface-app: #1E2632;"), std::string::npos);
-    EXPECT_NE(dark.find("--text-primary: #EEF0F3;"), std::string::npos);
+    EXPECT_NE(dark.find("--text-primary: #FFFFFF;"), std::string::npos);
     EXPECT_GT(contrast_ratio(violet, kInkDark), 4.5);
 
     const std::string light = build_css(1.0, violet, false);

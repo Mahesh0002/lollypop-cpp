@@ -165,6 +165,32 @@ bool AudioEngine::Impl::build_pipeline(const std::string& uri) {
                                                  "audio-output");
     }
 
+    // A headless environment (CI, container, no audio daemon) can create
+    // pulsesink successfully yet fail when it reaches READY. Probe the sink
+    // and fall back through autoaudiosink to fakesink so decoding and async
+    // load-state callbacks still work without an audio server.
+    const auto sink_can_reach_ready = [](GstElement* element) {
+        if (!element) return false;
+        const GstStateChangeReturn result =
+            gst_element_set_state(element, GST_STATE_READY);
+        gst_element_set_state(element, GST_STATE_NULL);
+        return result != GST_STATE_CHANGE_FAILURE;
+    };
+    if (!sink_can_reach_ready(autoaudiosink)) {
+        if (autoaudiosink) {
+            gst_element_set_state(autoaudiosink, GST_STATE_NULL);
+            gst_object_unref(autoaudiosink);
+        }
+        autoaudiosink = gst_element_factory_make("autoaudiosink", "audio-output");
+        if (!sink_can_reach_ready(autoaudiosink)) {
+            if (autoaudiosink) {
+                gst_element_set_state(autoaudiosink, GST_STATE_NULL);
+                gst_object_unref(autoaudiosink);
+            }
+            autoaudiosink = gst_element_factory_make("fakesink", "audio-output");
+        }
+    }
+
     // Route to the requested sink (system default when empty). Only
     // elements exposing a "device" property (pulsesink) accept this.
     if (autoaudiosink && !output_device.empty() &&
