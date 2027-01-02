@@ -2202,7 +2202,7 @@ scrollbar button {
     background-image: linear-gradient(180deg, var(--overlay-10), var(--overlay-4));
     border-bottom: 1px solid var(--border-subtle);
     z-index: 100;
-    transition: background-color 180ms ease, box-shadow 180ms ease;
+    transition: background-color var(--motion-base) ease, box-shadow var(--motion-base) ease;
 }
 
 .search-sticky-header:hover,
@@ -2221,7 +2221,7 @@ scrollbar button {
 .search-sticky-header.search-header-expanded .search-scope-pill {
     min-height: 28px;
     padding: 0 10px;
-    font-size: var(--font-caption);
+    font-size: var(--font-caption1);
 }
 
 .search-sticky-header.search-header-expanded .search-query-label {
@@ -2557,10 +2557,16 @@ scrollbar button {
     padding: 8px;
 }
 
-.recent-query-row {
+.recent-query-row:dir(ltr) {
     padding: 8px 12px;
     border-radius: var(--radius-sm);
     text-align: left;
+}
+
+.recent-query-row:dir(rtl) {
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    text-align: right;
 }
 
 .recent-query-row:hover {
@@ -2585,7 +2591,7 @@ scrollbar button {
 }
 
 .search-section .empty-state-icon {
-    font-size: 48px;
+    font-size: var(--font-hero);
     color: var(--text-tertiary);
 }
 
